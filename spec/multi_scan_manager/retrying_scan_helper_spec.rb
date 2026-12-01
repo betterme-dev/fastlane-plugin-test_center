@@ -380,14 +380,6 @@ module TestCenter::Helper::MultiScanManager
         expect(helper.retry_lost_batch?).to be(true)
       end
 
-      it 'is not retried when the run reported a test, as re-running would duplicate it' do
-        helper = helper_for("Test Case '-[AtomicBoyUITests testExample]' started.\nTesting failed\n")
-
-        expect { helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure) }.to(
-          raise_error(FastlaneCore::Interface::FastlaneBuildFailure)
-        )
-      end
-
       it 'is not retried more often than :lost_batch_retry_count allows' do
         helper = helper_for("Testing started\n", lost_batch_retry_count: 1)
 
@@ -403,6 +395,68 @@ module TestCenter::Helper::MultiScanManager
         helper = RetryingScanHelper.new(destination: "platform=iOS Simulator,id=A00")
         allow(FastlaneCore::Helper).to receive(:xcode_at_least?).and_return(true)
         allow(helper).to receive(:last_lines_of_test_session_log).and_return('')
+
+        expect { helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure) }.to(
+          raise_error(FastlaneCore::Interface::FastlaneBuildFailure)
+        )
+      end
+    end
+
+    describe 'a batch that died partway through' do
+      around(:each) do |example|
+        Dir.mktmpdir do |buildlog_path|
+          @buildlog_path = File.join(buildlog_path, 'run-example', 'attempt-1')
+          FileUtils.mkdir_p(@buildlog_path)
+          example.run
+        end
+      end
+
+      def helper_for(options = {})
+        buildlog = "Test Case '-[AtomicBoyUITests.CoinTossingUITests testResultIsTails]' passed (0.1 seconds).\n" \
+                   "Test Case '-[AtomicBoyUITests.CoinTossingUITests testResultIsHeads]' started.\n" \
+                   "*** If you believe this error represents a bug\n"
+        File.write(File.join(@buildlog_path, 'AtomicBoy.log'), buildlog)
+        helper = RetryingScanHelper.new(
+          {
+            buildlog_path: @buildlog_path,
+            destination: "platform=iOS Simulator,id=A00",
+            output_directory: File.absolute_path('./path/to/output/directory')
+          }.merge(options)
+        )
+        allow(FastlaneCore::Helper).to receive(:xcode_at_least?).and_return(true)
+        allow(helper).to receive(:last_lines_of_test_session_log).and_return('')
+        helper
+      end
+
+      it 'is retried instead of failing the worker' do
+        helper = helper_for
+
+        expect { helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure) }.not_to raise_error
+        expect(helper.retry_lost_batch?).to be(true)
+      end
+
+      it 'runs the whole batch again, as the dead attempt leaves no usable result behind' do
+        tests = %w[BagOfTests/CoinTossingUITests/testResultIsTails BagOfTests/CoinTossingUITests/testResultIsHeads]
+        helper = helper_for(only_testing: tests)
+
+        helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure)
+
+        expect(helper.scan_options[:only_testing]).to eq(tests)
+      end
+
+      it 'shares the :lost_batch_retry_count budget with a batch lost before its first test' do
+        helper = helper_for(lost_batch_retry_count: 1)
+
+        helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure)
+        expect(helper.retry_lost_batch?).to be(true)
+
+        expect { helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure) }.to(
+          raise_error(FastlaneCore::Interface::FastlaneBuildFailure)
+        )
+      end
+
+      it 'is not retried when :retry_partial_batch is off' do
+        helper = helper_for(retry_partial_batch: false)
 
         expect { helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure) }.to(
           raise_error(FastlaneCore::Interface::FastlaneBuildFailure)

@@ -3,6 +3,11 @@ module TestCenter
     module MultiScanManager
       class RetryingScanHelper
 
+        BATCH_RETRY_REASONS = {
+          lost_before_any_test: 'died before its first test',
+          died_partway: 'died partway through'
+        }.freeze
+
         attr_reader :testrun_count
 
         def initialize(options)
@@ -392,40 +397,44 @@ module TestCenter
               Fastlane::Actions::RestartCoreSimulatorServiceAction.run
             end
           else
-            if batch_lost_before_any_test?
+            reason = batch_retry_reason
+            if reason
               @lost_batch_retries += 1
               @retry_lost_batch = true
-              FastlaneCore::UI.important("Batch ##{@options[:batch]} died before its first test; running it again")
+              FastlaneCore::UI.important("Batch ##{@options[:batch]} #{BATCH_RETRY_REASONS[reason]}; running the batch again")
             else
               FastlaneCore::UI.error(test_session_last_messages)
               send_callback_testrun_info(test_operation_failure: failure)
               raise exception
-              FastlaneCore::UI.important(test_session_last_messages)
             end
           end
           send_callback_testrun_info(test_operation_failure: failure)
         end
 
-        # A test session can die before it runs anything — the simulator refuses to launch the test
-        # runner, say — and then the batch's xcresult is written with no tests in it and every test
-        # it was given disappears from the report. Nothing ran, so running the whole batch again
-        # cannot duplicate a result, which is what makes this safe to do without :try_count.
-        def batch_lost_before_any_test?
-          return false if @lost_batch_retries >= lost_batch_retry_count
+        # A dead session leaves an xcresult that is missing the tests it never got to, so they end
+        # the run with no verdict. Running the batch again cannot duplicate one: :delete_xcresults
+        # drops that bundle first. With no build log there is nothing to judge by.
+        def batch_retry_reason
+          return nil if @lost_batch_retries >= lost_batch_retry_count
 
-          !any_test_started?
+          logfile = current_buildlog
+          return nil if logfile.nil?
+          return :lost_before_any_test unless any_test_reported?(logfile)
+
+          retry_partial_batch? ? :died_partway : nil
         end
 
         def lost_batch_retry_count
           @options.fetch(:lost_batch_retry_count, 1)
         end
 
+        def retry_partial_batch?
+          @options.fetch(:retry_partial_batch, true)
+        end
+
         # Read from the build log rather than the xcresult: it is the same source the realtime
         # results read, it needs no xcresulttool, and it stops at the first test it finds.
-        def any_test_started?
-          logfile = current_buildlog
-          return true if logfile.nil?
-
+        def any_test_reported?(logfile)
           File.foreach(logfile).any? { |line| line.start_with?("Test Case '") }
         end
 

@@ -372,10 +372,18 @@ module Fastlane
           FastlaneCore::ConfigItem.new(
             key: :lost_batch_retry_count,
             env_name: "FL_MULTI_SCAN_LOST_BATCH_RETRY_COUNT",
-            description: "The number of times to run a batch again when its test session died before a single test ran. Unlike :try_count this cannot duplicate a result, because nothing ran. Set to 0 to turn it off",
+            description: "The number of times to run a batch again when its test session died without finishing the batch. Unlike :try_count this cannot duplicate a result, because the dead attempt's xcresult is deleted first. Set to 0 to turn it off",
             type: Integer,
             is_string: false,
             default_value: 1
+          ),
+          FastlaneCore::ConfigItem.new(
+            key: :retry_partial_batch,
+            env_name: "FL_MULTI_SCAN_RETRY_PARTIAL_BATCH",
+            description: "Whether :lost_batch_retry_count also covers a test session that died after some of its tests had already run. Set to false to run a batch again only when it died before its first test",
+            type: Boolean,
+            is_string: false,
+            default_value: true
           ),
           FastlaneCore::ConfigItem.new(
             key: :batch_count,
