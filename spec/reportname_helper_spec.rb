@@ -101,6 +101,14 @@ describe TestCenter do
         expect(helper.junit_reportname).to eq('report.xml')
       end
 
+      it 'knows when junit is among the output types' do
+        expect(ReportNameHelper.new('html,junit', 'report.html,report.xml').includes_junit?).to be(true)
+      end
+
+      it 'knows when junit is not among the output types' do
+        expect(ReportNameHelper.new('html', 'report.html').includes_junit?).to be(false)
+      end
+
       it 'provides the junit file extension', :skip => "class is being refactored" do
         helper = ReportNameHelper.new('junit', 'report.xml')
         expect(helper.junit_filextension).to eq('.xml')
