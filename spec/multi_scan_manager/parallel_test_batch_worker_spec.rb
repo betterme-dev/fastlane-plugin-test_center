@@ -40,6 +40,104 @@ module TestCenter::Helper::MultiScanManager
       end
     end
 
+    describe 'the stalled simulator watchdog' do
+      def worker_for(options = {})
+        ParallelTestBatchWorker.new(
+          {
+            test_batch_results: [],
+            batch_index: 2,
+            destination: ['platform=iOS Simulator,id=A00']
+          }.merge(options)
+        )
+      end
+
+      it 'shuts the batch simulator down when the worker has written nothing for too long' do
+        worker = worker_for(batch_inactivity_timeout: 60)
+        allow(worker).to receive(:seconds_since_worker_output).and_return(61)
+
+        expect(worker).to receive(:`).with(/xcrun simctl shutdown A00/)
+
+        worker.shutdown_stalled_simulators_if_needed
+      end
+
+      it 'leaves the simulator alone while the worker keeps writing' do
+        worker = worker_for(batch_inactivity_timeout: 60)
+        allow(worker).to receive(:seconds_since_worker_output).and_return(59)
+
+        expect(worker).not_to receive(:`)
+
+        worker.shutdown_stalled_simulators_if_needed
+      end
+
+      it 'shuts the simulator down only once' do
+        worker = worker_for(batch_inactivity_timeout: 60)
+        allow(worker).to receive(:seconds_since_worker_output).and_return(61)
+
+        expect(worker).to receive(:`).once
+
+        worker.shutdown_stalled_simulators_if_needed
+        worker.shutdown_stalled_simulators_if_needed
+      end
+
+      it 'arms again for the next batch the worker runs' do
+        worker = worker_for(batch_inactivity_timeout: 60)
+        allow(worker).to receive(:seconds_since_worker_output).and_return(61)
+
+        expect(worker).to receive(:`).twice
+
+        worker.shutdown_stalled_simulators_if_needed
+        worker.arm_stall_watchdog
+        worker.shutdown_stalled_simulators_if_needed
+      end
+
+      def stalled_worker(options = {})
+        worker = worker_for({ batch_inactivity_timeout: 60, batch_stall_kill_grace: 120 }.merge(options))
+        worker.arm_stall_watchdog
+        allow(worker).to receive(:seconds_since_worker_output).and_return(61)
+        allow(worker).to receive(:`)
+        worker.instance_variable_set(:@pid, 4242)
+        worker.shutdown_stalled_simulators_if_needed
+        worker
+      end
+
+      it 'stops the worker when it is still silent after its simulator was shut down' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since_simulator_shutdown).and_return(121)
+
+        expect(Process).to receive(:kill).with('KILL', 4242)
+
+        worker.kill_stalled_worker_if_needed
+      end
+
+      it 'leaves the worker alone when it started writing again after the shutdown' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since_simulator_shutdown).and_return(121)
+        worker.note_worker_output
+
+        expect(Process).not_to receive(:kill)
+
+        worker.kill_stalled_worker_if_needed
+      end
+
+      it 'waits out the grace period before stopping the worker' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since_simulator_shutdown).and_return(119)
+
+        expect(Process).not_to receive(:kill)
+
+        worker.kill_stalled_worker_if_needed
+      end
+
+      it 'is turned off by a :batch_inactivity_timeout of zero' do
+        worker = worker_for(batch_inactivity_timeout: 0)
+        allow(worker).to receive(:seconds_since_worker_output).and_return(10_000)
+
+        expect(worker).not_to receive(:`)
+
+        worker.shutdown_stalled_simulators_if_needed
+      end
+    end
+
     describe '#process_results' do
       before(:each) do
         @worker = ParallelTestBatchWorker.new({ test_batch_results: [], batch_index: 2 })
