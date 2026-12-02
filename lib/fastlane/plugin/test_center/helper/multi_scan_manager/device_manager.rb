@@ -1,5 +1,3 @@
-require_relative 'simulator_booter'
-
 module FastlaneCore
   class DeviceManager
     class Device
@@ -34,10 +32,11 @@ module FastlaneCore
       def boot
         return unless is_simulator
         return unless os_type == "iOS"
-        UI.message("Waiting for simulator #{self} to finish booting")
+        return if self.state == 'Booted'
 
-        TestCenter::Helper::MultiScanManager::SimulatorBooter.boot(self.udid)
+        UI.message("Booting #{self}")
 
+        `xcrun simctl boot #{self.udid} 2>/dev/null`
         self.state = 'Booted'
       end
 
@@ -47,7 +46,7 @@ module FastlaneCore
         return if self.state == 'Shutdown'
 
         UI.message("Shutting down #{self.udid}")
-        TestCenter::Helper::MultiScanManager::SimulatorBooter.shutdown(self.udid)
+        `xcrun simctl shutdown #{self.udid} 2>/dev/null`
         self.state = 'Shutdown'
       end
     end
