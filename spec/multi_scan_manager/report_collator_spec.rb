@@ -60,6 +60,21 @@ module TestCenter::Helper::MultiScanManager
       collator.collate_junit_reports
     end
 
+    it 'skips junit collation when :output_types has no junit' do
+      reportnamer = ReportNameHelper.new(
+        'html',
+        'report.html'
+      )
+      collator = ReportCollator.new(
+        source_reports_directory_glob: '.',
+        output_directory: '.',
+        reportnamer: reportnamer
+      )
+      expect(collator).not_to receive(:sort_globbed_files)
+
+      expect { collator.collate_junit_reports }.not_to raise_error
+    end
+
     it 'collates html reports correctly' do
       reportnamer = ReportNameHelper.new(
         'html',
