@@ -7,9 +7,13 @@ module TestCenter
         
         attr_reader :pid
         
+        DEFAULT_BATCH_INACTIVITY_TIMEOUT = 900
+        DEFAULT_BATCH_STALL_KILL_GRACE = 120
+
         def initialize(options)
           super(options)
           @pipe_endpoint = nil
+          @simulators_shut_down = false
         end
 
         def state=(new_state)
@@ -94,15 +98,99 @@ module TestCenter
 
         def start_test_status_monitor
           @stop_test_status_monitor = false
+          arm_stall_watchdog
           @test_status_monitor = Thread.new do
             offsets = {}
             loop do
               read_test_statuses(offsets)
               break if @stop_test_status_monitor
 
+              shutdown_stalled_simulators_if_needed
+              kill_stalled_worker_if_needed
               sleep 0.1
             end
           end
+        end
+
+        # A worker is reused for batch after batch, so the watchdog is armed for each run.
+        def arm_stall_watchdog
+          @simulators_shut_down = false
+          @simulators_shut_down_at = nil
+          @worker_killed = false
+          note_worker_output
+        end
+
+        def seconds_since_simulator_shutdown
+          return 0 if @simulators_shut_down_at.nil?
+
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - @simulators_shut_down_at
+        end
+
+        def batch_stall_kill_grace
+          @options.fetch(:batch_stall_kill_grace, DEFAULT_BATCH_STALL_KILL_GRACE)
+        end
+
+        # Shutting the simulator down only frees the worker if xcodebuild notices that its device
+        # is gone. When it does, it writes its error and the watchdog stands down. When it does
+        # not, end the worker itself: its death closes the pipe, so the pool reads a failed batch
+        # and moves on instead of waiting for the job's timeout.
+        def kill_stalled_worker_if_needed
+          return if @worker_killed
+          return unless @simulators_shut_down
+          return if batch_stall_kill_grace <= 0
+          return if @pid.nil?
+          return unless silent_since_simulator_shutdown?
+          return if seconds_since_simulator_shutdown <= batch_stall_kill_grace
+
+          @worker_killed = true
+          FastlaneCore::UI.important(
+            "Batch ##{@options[:batch_index] + 1} is still silent #{batch_stall_kill_grace} seconds after its simulator was shut down; stopping the worker"
+          )
+          begin
+            Process.kill('KILL', @pid)
+          rescue Errno::ESRCH
+            # The worker finished between the check and the signal.
+          end
+        end
+
+        def silent_since_simulator_shutdown?
+          return false if @simulators_shut_down_at.nil? || @last_worker_output_at.nil?
+
+          @last_worker_output_at <= @simulators_shut_down_at
+        end
+
+        def note_worker_output
+          @last_worker_output_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        end
+
+        def seconds_since_worker_output
+          return 0 if @last_worker_output_at.nil?
+
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_worker_output_at
+        end
+
+        def batch_inactivity_timeout
+          @options.fetch(:batch_inactivity_timeout, DEFAULT_BATCH_INACTIVITY_TIMEOUT)
+        end
+
+        # A wedged xcodebuild writes nothing and burns no CPU, so no exception ever reaches the
+        # worker: it stays blocked reading the pty and the pool waits for it until the job's own
+        # timeout. Shutting its simulator down is what frees it by hand, so do that — the batch
+        # then fails like any other and the lost batch can be run again.
+        def shutdown_stalled_simulators_if_needed
+          return if @simulators_shut_down
+          return if batch_inactivity_timeout <= 0
+          return if seconds_since_worker_output <= batch_inactivity_timeout
+
+          udids = Array(@options[:destination]).map { |destination| destination[/id=([^,]+)/, 1] }.compact
+          return if udids.empty?
+
+          @simulators_shut_down = true
+          @simulators_shut_down_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          FastlaneCore::UI.important(
+            "Batch ##{@options[:batch_index] + 1} wrote nothing for #{batch_inactivity_timeout} seconds; shutting its simulator down"
+          )
+          udids.each { |udid| `xcrun simctl shutdown #{udid} 2>/dev/null` }
         end
 
         def stop_test_status_monitor
@@ -133,6 +221,7 @@ module TestCenter
                   log.seek(-line.bytesize, IO::SEEK_CUR)
                   break
                 end
+                note_worker_output
                 if (attempt = line.match(/Test Case '-\[([^\]]+)\]' started \(Iteration (\d+) of (\d+)\)\./))
                   current[:attempts][attempt[1]] = [attempt[2].to_i, attempt[3].to_i]
                 end

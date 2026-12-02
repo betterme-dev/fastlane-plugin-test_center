@@ -378,6 +378,22 @@ module Fastlane
             default_value: 1
           ),
           FastlaneCore::ConfigItem.new(
+            key: :batch_inactivity_timeout,
+            env_name: "FL_MULTI_SCAN_BATCH_INACTIVITY_TIMEOUT",
+            description: "Seconds a parallel batch may write nothing to its build log before its simulator is shut down. Frees a worker left blocked reading a wedged xcodebuild, which reports no failure of its own. Set to 0 to turn it off",
+            type: Integer,
+            is_string: false,
+            default_value: 900
+          ),
+          FastlaneCore::ConfigItem.new(
+            key: :batch_stall_kill_grace,
+            env_name: "FL_MULTI_SCAN_BATCH_STALL_KILL_GRACE",
+            description: "Seconds to wait after a stalled batch's simulator was shut down before stopping the worker itself. Covers an xcodebuild that does not notice its device is gone. Set to 0 to turn it off",
+            type: Integer,
+            is_string: false,
+            default_value: 120
+          ),
+          FastlaneCore::ConfigItem.new(
             key: :batch_count,
             env_name: "FL_MULTI_SCAN_BATCH_COUNT",
             description: "The number of test batches to run through scan. Can be combined with :try_count",
