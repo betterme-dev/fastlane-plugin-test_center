@@ -65,12 +65,14 @@ module Fastlane::Actions
       it 'fixes and merges malformed html files' do
         malformed_report = File.open('./spec/fixtures/malformed-report.html')
         allow(File).to receive(:exist?).with('path/to/fake_html_report_1.html').and_return(true)
-        allow(File).to receive(:new).with('path/to/fake_html_report_1.html').and_return(html_report_1)
+        allow(File).to receive(:new).with('path/to/fake_html_report_1.html').and_return(File.open('./spec/fixtures/report.html'))
         allow(File).to receive(:exist?).with('path/to/malformed-report.html').and_return(true)
 
+        # A fresh handle per read: `html_report_1` is one file object shared by every example in
+        # this file, so whichever example reads it first leaves the rest an empty parse.
         second_reports = [
           malformed_report,
-          html_report_1
+          File.open('./spec/fixtures/report.html')
         ]
         allow(File).to receive(:new).with('path/to/malformed-report.html') do
           second_reports.shift

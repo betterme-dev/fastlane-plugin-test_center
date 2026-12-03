@@ -4,6 +4,22 @@ require 'shellwords'
 module Fastlane
   module Actions
     class TestsFromXcresultAction < Action
+      # Xcode 16 moved the object API behind `get object --legacy`, and Xcode 26 dropped the
+      # old `get --path` spelling, where it now exits 64 as a usage error.
+      def self.xcresulttool_get
+        if FastlaneCore::Helper.xcode_at_least?('16')
+          'xcrun xcresulttool get object --legacy'
+        else
+          'xcrun xcresulttool get'
+        end
+      end
+
+      # trainer renamed the classes that read that same legacy format to LegacyXCResult when it
+      # added a parser for the new one, so the two halves move together.
+      def self.xcresult_module
+        defined?(Trainer::LegacyXCResult) ? Trainer::LegacyXCResult : Trainer::XCResult
+      end
+
       def self.run(params)
         unless FastlaneCore::Helper.xcode_at_least?('11.0.0')
           UI.error("Error: tests_from_xcresult requires at least Xcode 11.0")
@@ -13,20 +29,20 @@ module Fastlane
         xcresult_path = File.absolute_path(params[:xcresult])
 
         # taken from the rubygem trainer, in the test_parser.rb module
-        result_bundle_object_raw = sh("xcrun xcresulttool get --path #{xcresult_path.shellescape} --format json", print_command: false, print_command_output: false)
+        result_bundle_object_raw = sh("#{xcresulttool_get} --path #{xcresult_path.shellescape} --format json", print_command: false, print_command_output: false)
         result_bundle_object = JSON.parse(result_bundle_object_raw)
 
         # Parses JSON into ActionsInvocationRecord to find a list of all ids for ActionTestPlanRunSummaries.
-        actions_invocation_record = Trainer::XCResult::ActionsInvocationRecord.new(result_bundle_object)
+        actions_invocation_record = xcresult_module::ActionsInvocationRecord.new(result_bundle_object)
         test_refs = actions_invocation_record.actions.map do |action|
           action.action_result.tests_ref
         end.compact
 
         ids = test_refs.map(&:id)
         summaries = ids.map do |id|
-          raw = sh("xcrun xcresulttool get --format json --path #{xcresult_path.shellescape} --id #{id}", print_command: false, print_command_output: false)
+          raw = sh("#{xcresulttool_get} --format json --path #{xcresult_path.shellescape} --id #{id}", print_command: false, print_command_output: false)
           json = JSON.parse(raw)
-          Trainer::XCResult::ActionTestPlanRunSummaries.new(json)
+          xcresult_module::ActionTestPlanRunSummaries.new(json)
         end
         failures = actions_invocation_record.issues.test_failure_summaries || []
         all_summaries = summaries.map(&:summaries).flatten

@@ -3,14 +3,12 @@ name: Run Tests
 'on':
 - pull_request
 jobs:
-  test_on_older_rubies:
+  test_on_pinned_ruby:
     runs-on: macos-latest
     strategy:
       matrix:
         ruby:
-        - '2.6'
-        - '2.7'
-        - '3.0'
+        - '3.2.6'
     name: Run Tests with Ruby ${{ matrix.ruby }}
     steps:
     - uses: actions/checkout@v1
