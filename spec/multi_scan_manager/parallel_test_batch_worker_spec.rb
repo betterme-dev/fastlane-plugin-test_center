@@ -179,6 +179,38 @@ module TestCenter::Helper::MultiScanManager
 
         worker.shutdown_stalled_simulators_if_needed
       end
+
+      describe 'standing down for a batch that is already over' do
+        it 'is still on guard while the child has written nothing' do
+          worker = worker_for
+          reader, _writer = IO.pipe
+          worker.instance_variable_set(:@reader, reader)
+
+          expect(worker.batch_finished?).to be(false)
+        end
+
+        it 'stands down once the child has written its result' do
+          worker = worker_for
+          reader, writer = IO.pipe
+          worker.instance_variable_set(:@reader, reader)
+          writer.puts('true')
+
+          expect(worker.batch_finished?).to be(true)
+        end
+
+        it 'stands down once the child is gone and its end of the pipe is closed' do
+          worker = worker_for
+          reader, writer = IO.pipe
+          worker.instance_variable_set(:@reader, reader)
+          writer.close
+
+          expect(worker.batch_finished?).to be(true)
+        end
+
+        it 'is still on guard before the pipe has been opened' do
+          expect(worker_for.batch_finished?).to be(false)
+        end
+      end
     end
 
     describe '#process_results' do

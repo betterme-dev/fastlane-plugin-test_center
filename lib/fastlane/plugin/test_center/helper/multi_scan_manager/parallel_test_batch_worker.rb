@@ -105,12 +105,29 @@ module TestCenter
               read_test_statuses(offsets)
               break if @stop_test_status_monitor
 
-              shutdown_stalled_simulators_if_needed
-              stop_stalled_xcodebuild_if_needed
-              kill_stalled_worker_if_needed
+              unless batch_finished?
+                shutdown_stalled_simulators_if_needed
+                stop_stalled_xcodebuild_if_needed
+                kill_stalled_worker_if_needed
+              end
               sleep 0.1
             end
           end
+        end
+
+        # The pool reaps its workers one at a time, and only the reaped one gets its monitor
+        # stopped, so a worker that finishes early waits as a zombie while the slowest batch runs
+        # — tens of minutes. Its scan log stopped growing the moment its batch ended, which by the
+        # inactivity measure alone is indistinguishable from a wedged worker. The child writes its
+        # result to the pipe just before it exits, and its death closes the pipe either way, so a
+        # readable pipe means the batch is over and there is nothing left to guard. Peeking does
+        # not consume it, so #process_results still reads the result later.
+        def batch_finished?
+          return false if @reader.nil? || @reader.closed?
+
+          !@reader.wait_readable(0).nil?
+        rescue IOError
+          true
         end
 
         # A worker is reused for batch after batch, so the watchdog is armed for each run.
