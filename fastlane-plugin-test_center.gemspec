@@ -36,7 +36,9 @@ Gem::Specification.new do |spec|
   spec.add_development_dependency 'pry-byebug'
   spec.add_development_dependency 'rake'
   spec.add_development_dependency 'rspec'
-  spec.add_development_dependency 'rubocop'
+  # Pinned to a patch range: Gemfile.lock is not committed, so an unpinned rubocop picks up
+  # whatever minor shipped that morning, and a cop added there fails a build nobody touched.
+  spec.add_development_dependency 'rubocop', '~> 1.92.0'
   spec.add_development_dependency 'simplecov'
   spec.add_development_dependency 'slather'
   spec.add_development_dependency 'xcpretty-json-formatter'
