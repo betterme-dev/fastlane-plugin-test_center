@@ -388,7 +388,7 @@ module Fastlane
           FastlaneCore::ConfigItem.new(
             key: :batch_stall_kill_grace,
             env_name: "FL_MULTI_SCAN_BATCH_STALL_KILL_GRACE",
-            description: "Seconds to wait after a stalled batch's simulator was shut down before stopping the worker itself. Covers an xcodebuild that does not notice its device is gone. Set to 0 to turn it off",
+            description: "Seconds a stalled batch gets between escalation steps: first its xcodebuild is stopped so the batch can be run again, then, if it is still silent, the worker itself. Covers an xcodebuild that does not notice its device is gone. Set to 0 to turn it off",
             type: Integer,
             is_string: false,
             default_value: 120
