@@ -5,9 +5,8 @@ action_examples.each do |action_name, examples|
   examples.each_with_index do |example, index|
     lane_name = "example_#{action_name}_#{index}"
     lane lane_name.to_sym do
-      # rubocop:disable Security/Eval
+      # rubocop:disable-next Security/Eval
       eval(example)
-      # rubocop:enable Security/Eval
     end
   end
 end
@@ -16,9 +15,8 @@ action_integration_tests.each do |action_name, integration_tests|
   integration_tests.each_with_index do |integration_test, index|
     lane_name = "integration_test_#{action_name}_#{index}"
     lane lane_name.to_sym do
-      # rubocop:disable Security/Eval
+      # rubocop:disable-next Security/Eval
       eval(integration_test)
-      # rubocop:enable Security/Eval
     end
   end
 end

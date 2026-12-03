@@ -364,8 +364,17 @@ module TestCenter
           end
         end
 
+        # The messages are read from a byte offset into the log, so the first character can be the
+        # tail of a split multi-byte sequence, and the process locale decides the string's encoding
+        # — US-ASCII wherever LANG is unset, as under CI. Either one makes matching or printing the
+        # messages raise ArgumentError, and this path runs only when the batch is already in
+        # trouble, so the crash replaces the diagnosis we came here for.
+        def as_utf8(messages)
+          String.new(messages.to_s, encoding: Encoding::UTF_8).scrub('')
+        end
+
         def continue_with_build_failure(exception)
-          test_session_last_messages = last_lines_of_test_session_log
+          test_session_last_messages = as_utf8(last_lines_of_test_session_log)
           failure = retrieve_test_operation_failure(test_session_last_messages)
           case failure
           when /Lost connection to testmanagerd/
@@ -380,7 +389,7 @@ module TestCenter
         end
 
         def handle_build_failure(exception)
-          test_session_last_messages = last_lines_of_test_session_log
+          test_session_last_messages = as_utf8(last_lines_of_test_session_log)
           failure = retrieve_test_operation_failure(test_session_last_messages)
           case failure
           when /Test runner exited before starting test execution/
