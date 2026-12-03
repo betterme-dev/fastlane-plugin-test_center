@@ -100,18 +100,61 @@ module TestCenter::Helper::MultiScanManager
         worker
       end
 
-      it 'stops the worker when it is still silent after its simulator was shut down' do
+      it 'stops xcodebuild when the worker is still silent after its simulator was shut down' do
         worker = stalled_worker
-        allow(worker).to receive(:seconds_since_simulator_shutdown).and_return(121)
+        allow(worker).to receive(:seconds_since).and_return(121)
+        allow(worker).to receive(:descendant_pids).and_return([5150, 5151])
+
+        expect(Process).to receive(:kill).with('KILL', 5151).ordered
+        expect(Process).to receive(:kill).with('KILL', 5150).ordered
+
+        worker.stop_stalled_xcodebuild_if_needed
+      end
+
+      it 'leaves xcodebuild alone when the worker started writing again after the shutdown' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since).and_return(121)
+        worker.note_worker_output
+
+        expect(Process).not_to receive(:kill)
+
+        worker.stop_stalled_xcodebuild_if_needed
+      end
+
+      it 'waits out the grace period before stopping xcodebuild' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since).and_return(119)
+
+        expect(Process).not_to receive(:kill)
+
+        worker.stop_stalled_xcodebuild_if_needed
+      end
+
+      it 'leaves the worker alone until stopping xcodebuild has been tried' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since).and_return(121)
+
+        expect(Process).not_to receive(:kill)
+
+        worker.kill_stalled_worker_if_needed
+      end
+
+      it 'stops the worker when it is still silent after its xcodebuild was stopped' do
+        worker = stalled_worker
+        allow(worker).to receive(:seconds_since).and_return(121)
+        allow(worker).to receive(:descendant_pids).and_return([])
+        worker.stop_stalled_xcodebuild_if_needed
 
         expect(Process).to receive(:kill).with('KILL', 4242)
 
         worker.kill_stalled_worker_if_needed
       end
 
-      it 'leaves the worker alone when it started writing again after the shutdown' do
+      it 'leaves the worker alone when it started writing again after xcodebuild was stopped' do
         worker = stalled_worker
-        allow(worker).to receive(:seconds_since_simulator_shutdown).and_return(121)
+        allow(worker).to receive(:seconds_since).and_return(121)
+        allow(worker).to receive(:descendant_pids).and_return([])
+        worker.stop_stalled_xcodebuild_if_needed
         worker.note_worker_output
 
         expect(Process).not_to receive(:kill)
@@ -119,13 +162,13 @@ module TestCenter::Helper::MultiScanManager
         worker.kill_stalled_worker_if_needed
       end
 
-      it 'waits out the grace period before stopping the worker' do
+      it 'arms again when the batch starts writing after an escalation' do
         worker = stalled_worker
-        allow(worker).to receive(:seconds_since_simulator_shutdown).and_return(119)
+        worker.note_worker_output
 
-        expect(Process).not_to receive(:kill)
+        expect(worker).to receive(:`).with(/xcrun simctl shutdown A00/)
 
-        worker.kill_stalled_worker_if_needed
+        worker.shutdown_stalled_simulators_if_needed
       end
 
       it 'is turned off by a :batch_inactivity_timeout of zero' do
@@ -247,11 +290,11 @@ module TestCenter::Helper::MultiScanManager
             $stdout = original_stdout
           end
           expect(output.string.uncolorize.lines).to eq([
-            "▸ ✓ [ExampleUITests] testCurrent (0.1 seconds)\n",
-            "▸ ø [ExampleUITests] testSkipped (0.0 seconds)\n",
-            "▸ ø [ExampleUITests] testModernSkip (0.005 seconds)\n"
+            "▸ ✓ [batch 1] [ExampleUITests] testCurrent (0.1 seconds)\n",
+            "▸ ø [batch 1] [ExampleUITests] testSkipped (0.0 seconds)\n",
+            "▸ ø [batch 1] [ExampleUITests] testModernSkip (0.005 seconds)\n"
           ])
-          expect(output.string).to include("▸ ø [ExampleUITests] testSkipped (0.0 seconds)".magenta)
+          expect(output.string).to include("▸ ø [batch 1] [ExampleUITests] testSkipped (0.0 seconds)".magenta)
         end
       end
 
@@ -282,11 +325,11 @@ module TestCenter::Helper::MultiScanManager
           end
 
           expect(output.string.uncolorize.lines).to eq([
-            "▸ ✓ [ExampleUITests] testOne (1.2 seconds)\n",
-            "▸ ✗ [ExampleUITests] testOne (0.2 seconds)\n"
+            "▸ ✓ [batch 2] [ExampleUITests] testOne (1.2 seconds)\n",
+            "▸ ✗ [batch 2] [ExampleUITests] testOne (0.2 seconds)\n"
           ])
-          expect(output.string).to include("▸ ✓ [ExampleUITests] testOne (1.2 seconds)".magenta)
-          expect(output.string).to include("▸ ✗ [ExampleUITests] testOne (0.2 seconds)".red)
+          expect(output.string).to include("▸ ✓ [batch 2] [ExampleUITests] testOne (1.2 seconds)".magenta)
+          expect(output.string).to include("▸ ✗ [batch 2] [ExampleUITests] testOne (0.2 seconds)".red)
         end
       end
 
@@ -309,8 +352,8 @@ module TestCenter::Helper::MultiScanManager
           end
 
           expect(output.string.uncolorize.lines).to eq([
-            "▸ ✗ [ExampleUITests] testRetry (1.0 seconds) [attempt 1/3]\n",
-            "▸ ✓ [ExampleUITests] testRetry (0.8 seconds) [attempt 2/3]\n"
+            "▸ ✗ [batch 1] [ExampleUITests] testRetry (1.0 seconds) [attempt 1/3]\n",
+            "▸ ✓ [batch 1] [ExampleUITests] testRetry (0.8 seconds) [attempt 2/3]\n"
           ])
         end
       end
@@ -321,7 +364,7 @@ module TestCenter::Helper::MultiScanManager
         attempts = { 'BettermeUITests.ExampleUITests testSkipped' => [1, 3] }
 
         expect(worker.test_status_from_xcodebuild(line, attempts).uncolorize).to eq(
-          '▸ ø [ExampleUITests] testSkipped (0.1 seconds)'
+          '▸ ø [batch 1] [ExampleUITests] testSkipped (0.1 seconds)'
         )
       end
     end

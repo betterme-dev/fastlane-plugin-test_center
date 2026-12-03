@@ -13,7 +13,7 @@ module TestCenter
         def initialize(options)
           super(options)
           @pipe_endpoint = nil
-          @simulators_shut_down = false
+          reset_stall_escalation
         end
 
         def state=(new_state)
@@ -106,6 +106,7 @@ module TestCenter
               break if @stop_test_status_monitor
 
               shutdown_stalled_simulators_if_needed
+              stop_stalled_xcodebuild_if_needed
               kill_stalled_worker_if_needed
               sleep 0.1
             end
@@ -114,16 +115,31 @@ module TestCenter
 
         # A worker is reused for batch after batch, so the watchdog is armed for each run.
         def arm_stall_watchdog
-          @simulators_shut_down = false
-          @simulators_shut_down_at = nil
           @worker_killed = false
+          reset_stall_escalation
           note_worker_output
         end
 
-        def seconds_since_simulator_shutdown
-          return 0 if @simulators_shut_down_at.nil?
+        # Output after an escalation means the batch is alive again, usually because the step that
+        # just ran sent it into a retry. Start the ladder over so a second stall in the same batch
+        # is caught as well.
+        def reset_stall_escalation
+          @simulators_shut_down = false
+          @simulators_shut_down_at = nil
+          @xcodebuild_stopped = false
+          @xcodebuild_stopped_at = nil
+        end
 
-          Process.clock_gettime(Process::CLOCK_MONOTONIC) - @simulators_shut_down_at
+        def seconds_since(timestamp)
+          return 0 if timestamp.nil?
+
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - timestamp
+        end
+
+        def silent_since?(timestamp)
+          return false if timestamp.nil? || @last_worker_output_at.nil?
+
+          @last_worker_output_at <= timestamp
         end
 
         def batch_stall_kill_grace
@@ -131,20 +147,56 @@ module TestCenter
         end
 
         # Shutting the simulator down only frees the worker if xcodebuild notices that its device
-        # is gone. When it does, it writes its error and the watchdog stands down. When it does
-        # not, end the worker itself: its death closes the pipe, so the pool reads a failed batch
-        # and moves on instead of waiting for the job's timeout.
-        def kill_stalled_worker_if_needed
-          return if @worker_killed
+        # is gone. When it does not, end xcodebuild itself: the worker's pty then reaches its end,
+        # scan raises a build failure like any other, and the batch is run again by the worker that
+        # already owns it. Killing the worker instead would take that retry down with it, because
+        # the retry lives in the worker process.
+        def stop_stalled_xcodebuild_if_needed
+          return if @xcodebuild_stopped
           return unless @simulators_shut_down
           return if batch_stall_kill_grace <= 0
           return if @pid.nil?
-          return unless silent_since_simulator_shutdown?
-          return if seconds_since_simulator_shutdown <= batch_stall_kill_grace
+          return unless silent_since?(@simulators_shut_down_at)
+          return if seconds_since(@simulators_shut_down_at) <= batch_stall_kill_grace
+
+          @xcodebuild_stopped = true
+          @xcodebuild_stopped_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          FastlaneCore::UI.important(
+            "Batch ##{@options[:batch_index] + 1} is still silent #{batch_stall_kill_grace} seconds after its simulator was shut down; stopping its xcodebuild"
+          )
+          kill_descendants(@pid)
+        end
+
+        # Deepest first, so a parent cannot spawn a replacement for a child that was already killed.
+        def kill_descendants(pid)
+          descendant_pids(pid).reverse_each do |descendant|
+            Process.kill('KILL', descendant)
+          rescue Errno::ESRCH, Errno::EPERM
+            # It exited between the listing and the signal, or it is not ours to end.
+          end
+        end
+
+        def descendant_pids(pid)
+          children = `pgrep -P #{pid} 2>/dev/null`.split.map(&:to_i)
+          children + children.flat_map { |child| descendant_pids(child) }
+        rescue StandardError
+          []
+        end
+
+        # Last resort: xcodebuild is gone and the worker still writes nothing, so nothing short of
+        # ending it will free the pool. The batch is lost — the pool reads a failed batch and moves
+        # on instead of waiting for the job's own timeout.
+        def kill_stalled_worker_if_needed
+          return if @worker_killed
+          return unless @xcodebuild_stopped
+          return if batch_stall_kill_grace <= 0
+          return if @pid.nil?
+          return unless silent_since?(@xcodebuild_stopped_at)
+          return if seconds_since(@xcodebuild_stopped_at) <= batch_stall_kill_grace
 
           @worker_killed = true
           FastlaneCore::UI.important(
-            "Batch ##{@options[:batch_index] + 1} is still silent #{batch_stall_kill_grace} seconds after its simulator was shut down; stopping the worker"
+            "Batch ##{@options[:batch_index] + 1} is still silent #{batch_stall_kill_grace} seconds after its xcodebuild was stopped; stopping the worker"
           )
           begin
             Process.kill('KILL', @pid)
@@ -153,14 +205,9 @@ module TestCenter
           end
         end
 
-        def silent_since_simulator_shutdown?
-          return false if @simulators_shut_down_at.nil? || @last_worker_output_at.nil?
-
-          @last_worker_output_at <= @simulators_shut_down_at
-        end
-
         def note_worker_output
           @last_worker_output_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          reset_stall_escalation if @simulators_shut_down && !@worker_killed
         end
 
         def seconds_since_worker_output
@@ -274,7 +321,9 @@ module TestCenter
             description += " [attempt #{current}/#{total}]"
           end
           symbol = { 'passed' => '✓', 'failed' => '✗', 'skipped' => 'ø' }.fetch(status)
-          result = "▸ #{symbol} #{description}"
+          # Name the batch: the console is the only place these lines are kept, and without it
+          # there is no way to tell which batch was doing what when one of them stalls.
+          result = "▸ #{symbol} [batch #{@options[:batch_index] + 1}] #{description}"
           status == 'failed' ? result.red : result.magenta
         end
       end
