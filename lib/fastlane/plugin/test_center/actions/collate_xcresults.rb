@@ -36,7 +36,13 @@ module Fastlane
         end
 
         UI.message("Finished collating xcresults to '#{params[:collated_xcresult]}'")
-        UI.verbose("  final xcresults: #{other_action.tests_from_xcresult(xcresult: params[:collated_xcresult])}")
+        # Interpolating into UI.verbose runs the call whether or not verbose output is on, and
+        # other_action needs a runner this action does not always have: multi_scan's report
+        # collator invokes run() directly, so the call raised NoMethodError on nil after a
+        # perfectly good collation. Parsing the merged bundle is also far from free.
+        if FastlaneCore::Globals.verbose? && !runner.nil?
+          UI.verbose("  final xcresults: #{other_action.tests_from_xcresult(xcresult: params[:collated_xcresult])}")
+        end
 
         commands_run
       end
