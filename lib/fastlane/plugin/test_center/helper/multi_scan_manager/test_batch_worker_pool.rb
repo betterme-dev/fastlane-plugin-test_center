@@ -138,9 +138,9 @@ module TestCenter
         def wait_for_all_workers
           unless is_serial?
             busy_workers = @workers.each.select { |w| w.state == :working }
-            busy_workers.map(&:pid).each do |pid|
-              Process.wait(pid)
-            end
+            # The worker decides how long it is worth waiting for: one the watchdog had to stop
+            # may never die, and waiting on it here is what kept whole jobs alive for hours.
+            busy_workers.each(&:wait_for_exit)
             shutdown_cloned_simulators(@clones)
             busy_workers.each { |w| w.process_results }
           end
