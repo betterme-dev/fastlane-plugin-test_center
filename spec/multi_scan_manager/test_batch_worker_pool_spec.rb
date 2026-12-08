@@ -212,7 +212,7 @@ module TestCenter::Helper::MultiScanManager
       end
 
       describe '#wait_for_all_workers' do
-        it 'waits for all workers and sets their state to :ready_to_work' do
+        it 'waits for every busy worker without blocking on a pid itself' do
           mocked_workers = [
             OpenStruct.new(state: :working, pid: 1),
             OpenStruct.new(state: :working, pid: 2),
@@ -228,14 +228,15 @@ module TestCenter::Helper::MultiScanManager
           )
           pool.setup_workers
           
-          expect(Process).to receive(:wait).with(1)
-          expect(Process).to receive(:wait).with(2)
-          expect(Process).to receive(:wait).with(3)
-          expect(Process).to receive(:wait).with(4)
-          
-          mocked_workers.each do |w|
-            expect(w).to receive(:process_results)
+          busy_workers = pool.instance_variable_get(:@workers)
+          busy_workers.each do |worker|
+            expect(worker).to receive(:wait_for_exit)
+            expect(worker).to receive(:process_results)
           end
+          # The pool must not wait on a pid itself: a worker the watchdog had to stop may never
+          # die, and Process.wait on it is what kept whole jobs alive for hours.
+          expect(Process).not_to receive(:wait)
+          
           expect(pool).to receive(:shutdown_cloned_simulators)
 
           pool.wait_for_all_workers

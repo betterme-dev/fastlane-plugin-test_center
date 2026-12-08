@@ -213,6 +213,54 @@ module TestCenter::Helper::MultiScanManager
       end
     end
 
+    describe '#wait_for_exit' do
+      def worker_with_pid(pid, options = {})
+        worker = ParallelTestBatchWorker.new(
+          { test_batch_results: [], batch_index: 2 }.merge(options)
+        )
+        worker.instance_variable_set(:@pid, pid)
+        worker
+      end
+
+      it 'waits for a worker the watchdog never had to stop' do
+        worker = worker_with_pid(11)
+
+        expect(Process).to receive(:wait).with(11)
+
+        worker.wait_for_exit
+        expect(worker.abandoned?).to be(false)
+      end
+
+      it 'reaps a stopped worker as soon as it is gone' do
+        worker = worker_with_pid(11, killed_worker_reap_grace: 60)
+        worker.instance_variable_set(:@worker_killed, true)
+
+        expect(Process).to receive(:waitpid).with(11, Process::WNOHANG).and_return(11)
+        expect(Process).not_to receive(:wait)
+
+        worker.wait_for_exit
+        expect(worker.abandoned?).to be(false)
+      end
+
+      it 'gives up on a stopped worker that the kill did not remove' do
+        worker = worker_with_pid(11, killed_worker_reap_grace: 0)
+        worker.instance_variable_set(:@worker_killed, true)
+        allow(Process).to receive(:waitpid).with(11, Process::WNOHANG).and_return(nil)
+
+        expect(Process).not_to receive(:wait)
+
+        worker.wait_for_exit
+        expect(worker.abandoned?).to be(true)
+      end
+
+      it 'does not raise when the worker was already reaped' do
+        worker = worker_with_pid(11)
+        allow(Process).to receive(:wait).and_raise(Errno::ECHILD)
+
+        expect { worker.wait_for_exit }.not_to raise_error
+      end
+    end
+
     describe '#process_results' do
       before(:each) do
         @worker = ParallelTestBatchWorker.new({ test_batch_results: [], batch_index: 2 })
@@ -262,6 +310,18 @@ module TestCenter::Helper::MultiScanManager
         test_batch_results = @worker.instance_variable_get(:@options)[:test_batch_results]
         allow(File).to receive(:foreach)
         @worker.run({})
+        @worker.process_results
+        expect(test_batch_results.last).to eq(false)
+      end
+
+      it 'counts an abandoned batch as failed without reading its pipe' do
+        allow(Process).to receive(:fork).and_return(11)
+        @worker.run({})
+        @worker.instance_variable_set(:@abandoned, true)
+        test_batch_results = @worker.instance_variable_get(:@options)[:test_batch_results]
+
+        expect(@worker.instance_variable_get(:@reader)).not_to receive(:gets)
+
         @worker.process_results
         expect(test_batch_results.last).to eq(false)
       end

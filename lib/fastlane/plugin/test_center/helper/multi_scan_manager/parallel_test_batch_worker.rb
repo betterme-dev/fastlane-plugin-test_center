@@ -9,11 +9,43 @@ module TestCenter
         
         DEFAULT_BATCH_INACTIVITY_TIMEOUT = 900
         DEFAULT_BATCH_STALL_KILL_GRACE = 120
+        DEFAULT_KILLED_WORKER_REAP_GRACE = 60
 
         def initialize(options)
           super(options)
           @pipe_endpoint = nil
+          @abandoned = false
           reset_stall_escalation
+        end
+
+        def abandoned?
+          @abandoned == true
+        end
+
+        def killed_worker_reap_grace
+          @options.fetch(:killed_worker_reap_grace, DEFAULT_KILLED_WORKER_REAP_GRACE)
+        end
+
+        # SIGKILL does not remove a process stuck in an uninterruptible kernel wait, and a worker
+        # wedged on a simulator is exactly that, so waiting on one can take hours or never end.
+        # Give a stopped worker a short grace period, then give up and let its batch count as failed.
+        def wait_for_exit
+          return if @pid.nil?
+          return Process.wait(@pid) unless @worker_killed
+
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + killed_worker_reap_grace
+          loop do
+            return if Process.waitpid(@pid, Process::WNOHANG)
+            break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+            sleep 0.1
+          end
+          @abandoned = true
+          FastlaneCore::UI.important(
+            "Batch ##{@options[:batch_index] + 1} was still there #{killed_worker_reap_grace} seconds after it was stopped; giving up on it"
+          )
+        rescue Errno::ECHILD
+          nil
         end
 
         def state=(new_state)
@@ -24,7 +56,9 @@ module TestCenter
           # This is performed in the Parent process
           stop_test_status_monitor
           @pid = nil
-          result = @reader.gets
+          # An abandoned worker still holds its end of the pipe, so reading it would block here
+          # for exactly as long as waiting on the process would have.
+          result = abandoned? ? nil : @reader.gets
           @reader.close
           passed = result.to_s.chomp == 'true'
           @options[:test_batch_results] << passed
@@ -133,6 +167,7 @@ module TestCenter
         # A worker is reused for batch after batch, so the watchdog is armed for each run.
         def arm_stall_watchdog
           @worker_killed = false
+          @abandoned = false
           reset_stall_escalation
           note_worker_output
         end
