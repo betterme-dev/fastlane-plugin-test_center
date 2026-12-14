@@ -40,6 +40,59 @@ module TestCenter::Helper::MultiScanManager
       end
     end
 
+    # The worker's own stdout and stderr are the only place the error of a batch that died before
+    # its first test is written down, and a temporary directory takes it away with the workspace.
+    describe '#open_interprocess_communication' do
+      it 'keeps the worker log beside the scan logs, stamped with the run id' do
+        Dir.mktmpdir do |directory|
+          buildlog_path = File.join(directory, 'worker-2-logs')
+          worker = ParallelTestBatchWorker.new(
+            test_batch_results: [],
+            batch_index: 1,
+            buildlog_path: buildlog_path,
+            buildlog_run_id: 'run-abc123'
+          )
+
+          worker.open_interprocess_communication
+
+          expect(worker.instance_variable_get(:@log_filepath)).to eq(
+            File.join(buildlog_path, 'parallel-test-batch-2-run-abc123.log')
+          )
+          expect(Dir.exist?(buildlog_path)).to be(true)
+        end
+      end
+
+      it 'falls back to a temporary directory when there is no :buildlog_path' do
+        worker = ParallelTestBatchWorker.new(test_batch_results: [], batch_index: 0)
+        allow(Dir).to receive(:mktmpdir).and_return('/tmp/no-buildlog-path')
+
+        worker.open_interprocess_communication
+
+        expect(worker.instance_variable_get(:@log_filepath)).to eq(
+          '/tmp/no-buildlog-path/parallel-test-batch-1.log'
+        )
+      end
+
+      # One worker runs batch after batch into the same directory, so without the run id each batch
+      # would write over the log of the one before it — and #run has to settle the id first.
+      it 'already knows the run id when #run opens it' do
+        worker = ParallelTestBatchWorker.new(
+          test_batch_results: [],
+          batch_index: 0,
+          buildlog_path: '/tmp/worker-1-logs'
+        )
+        allow(FileUtils).to receive(:mkdir_p)
+        allow(Process).to receive(:fork).and_return(11)
+        allow(worker).to receive(:start_test_status_monitor)
+
+        worker.run({})
+
+        expect(worker.instance_variable_get(:@log_filepath)).to match(
+          %r{\A/tmp/worker-1-logs/parallel-test-batch-1-run-[0-9a-f]{16}\.log\z}
+        )
+      end
+    end
+
     describe 'the stalled simulator watchdog' do
       def worker_for(options = {})
         ParallelTestBatchWorker.new(
@@ -410,7 +463,7 @@ module TestCenter::Helper::MultiScanManager
         worker.open_interprocess_communication
         
         mock_logfile = OpenStruct.new
-        expect(File).to receive(:open).with('path/to/tmpfile/parallel-test-batch-6.txt', 'w').and_return(mock_logfile)
+        expect(File).to receive(:open).with('path/to/tmpfile/parallel-test-batch-6.log', 'w').and_return(mock_logfile)
         expect(pipes[0]).to receive(:close)
 
         expect($stdout).to receive(:reopen).with(mock_logfile)
