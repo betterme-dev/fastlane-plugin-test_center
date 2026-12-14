@@ -73,9 +73,10 @@ module TestCenter
         def run(run_options)
           self.state = :working
 
-          open_interprocess_communication
+          # The run id has to be settled before the pipe is opened: it names the worker's own log.
           @options[:buildlog_run_id] = "run-#{SecureRandom.hex(8)}"
           @monitor_log_path = File.join(@options[:buildlog_path], @options[:buildlog_run_id]) if @options[:buildlog_path]
+          open_interprocess_communication
           @pid = Process.fork do
             tests_passed = false
             begin
@@ -105,10 +106,27 @@ module TestCenter
           # messages, they will not be written to the console in a broken
           # interlaced manner.
           @reader, @writer = IO.pipe
-          @log_filepath = File.join(
-            Dir.mktmpdir,
-            "parallel-test-batch-#{@options[:batch_index] + 1}.txt"
-          )
+          @log_filepath = File.join(worker_log_directory, worker_log_name)
+        end
+
+        # The worker's own stdout and stderr are the only place xcodebuild's error text is written
+        # down: the tee'd scan log carries stdout alone, so a batch that dies before its first test
+        # leaves a bare "*** If you believe this error represents a bug" banner there and nothing
+        # that says why. A temporary directory takes that away with the workspace, so keep the log
+        # beside the scan logs, where whoever archives those will find it.
+        def worker_log_directory
+          return Dir.mktmpdir if @options[:buildlog_path].nil?
+
+          FileUtils.mkdir_p(@options[:buildlog_path])
+          @options[:buildlog_path]
+        end
+
+        # Named .log so that collecting the worker's scan logs picks it up, and stamped with the run
+        # id because one worker runs batch after batch into the same directory.
+        def worker_log_name
+          name = "parallel-test-batch-#{@options[:batch_index] + 1}"
+          name += "-#{@options[:buildlog_run_id]}" if @options[:buildlog_run_id]
+          "#{name}.log"
         end
 
         def reroute_stdout_to_logfile
