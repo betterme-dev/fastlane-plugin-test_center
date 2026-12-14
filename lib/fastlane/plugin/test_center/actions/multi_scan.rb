@@ -386,6 +386,14 @@ module Fastlane
             default_value: 900
           ),
           FastlaneCore::ConfigItem.new(
+            key: :batch_no_progress_timeout,
+            env_name: "FL_MULTI_SCAN_BATCH_NO_PROGRESS_TIMEOUT",
+            description: "Seconds a parallel batch may finish no test before its simulator is shut down, however much it writes meanwhile. Catches a batch whose every test runs into the XCTest timeout and relaunches, which the inactivity measure never sees. Set to 0 to turn it off",
+            type: Integer,
+            is_string: false,
+            default_value: 2400
+          ),
+          FastlaneCore::ConfigItem.new(
             key: :batch_stall_kill_grace,
             env_name: "FL_MULTI_SCAN_BATCH_STALL_KILL_GRACE",
             description: "Seconds a stalled batch gets between escalation steps: first its xcodebuild is stopped so the batch can be run again, then, if it is still silent, the worker itself. Covers an xcodebuild that does not notice its device is gone. Set to 0 to turn it off",

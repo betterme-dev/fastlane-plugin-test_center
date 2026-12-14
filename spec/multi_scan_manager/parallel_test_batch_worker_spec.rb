@@ -180,6 +180,76 @@ module TestCenter::Helper::MultiScanManager
         worker.shutdown_stalled_simulators_if_needed
       end
 
+      describe 'a batch that keeps writing but finishes no test' do
+        def chatty_but_stuck_worker(options = {})
+          worker = worker_for(
+            {
+              batch_inactivity_timeout: 60,
+              batch_no_progress_timeout: 600,
+              batch_stall_kill_grace: 120
+            }.merge(options)
+          )
+          worker.arm_stall_watchdog
+          allow(worker).to receive(:seconds_since_worker_output).and_return(1)
+          allow(worker).to receive(:seconds_since_batch_progress).and_return(601)
+          allow(worker).to receive(:`)
+          worker.instance_variable_set(:@pid, 4242)
+          worker
+        end
+
+        it 'shuts the simulator down when no test has finished for too long' do
+          worker = chatty_but_stuck_worker
+
+          expect(worker).to receive(:`).with(/xcrun simctl shutdown A00/)
+
+          worker.shutdown_stalled_simulators_if_needed
+        end
+
+        it 'leaves the batch alone while its tests keep finishing' do
+          worker = chatty_but_stuck_worker
+          allow(worker).to receive(:seconds_since_batch_progress).and_return(599)
+
+          expect(worker).not_to receive(:`)
+
+          worker.shutdown_stalled_simulators_if_needed
+        end
+
+        # The whole point of the measure: a batch whose every test times out keeps printing
+        # relaunch chatter, so output must not be read as a recovery here the way it is when the
+        # batch went silent.
+        it 'does not let relaunch chatter restart the ladder' do
+          worker = chatty_but_stuck_worker
+          worker.shutdown_stalled_simulators_if_needed
+          worker.note_worker_output
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([5150])
+
+          expect(Process).to receive(:kill).with('KILL', 5150)
+
+          worker.stop_stalled_xcodebuild_if_needed
+        end
+
+        it 'stands down as soon as a test finishes' do
+          worker = chatty_but_stuck_worker
+          worker.shutdown_stalled_simulators_if_needed
+          worker.note_batch_progress
+          allow(worker).to receive(:seconds_since).and_return(121)
+
+          expect(Process).not_to receive(:kill)
+
+          worker.stop_stalled_xcodebuild_if_needed
+        end
+
+        it 'is turned off by a :batch_no_progress_timeout of zero' do
+          worker = chatty_but_stuck_worker(batch_no_progress_timeout: 0)
+          allow(worker).to receive(:seconds_since_batch_progress).and_return(10_000)
+
+          expect(worker).not_to receive(:`)
+
+          worker.shutdown_stalled_simulators_if_needed
+        end
+      end
+
       describe 'standing down for a batch that is already over' do
         it 'is still on guard while the child has written nothing' do
           worker = worker_for
@@ -364,6 +434,29 @@ module TestCenter::Helper::MultiScanManager
     end
 
     describe '#read_test_statuses' do
+      it 'counts a finished test as progress and everything else as mere output' do
+        Dir.mktmpdir do |directory|
+          worker = ParallelTestBatchWorker.new(buildlog_path: directory, batch_index: 0, test_batch_results: [])
+          log_path = File.join(directory, 'scan.log')
+          offsets = {}
+          original_stdout = $stdout
+          $stdout = StringIO.new
+          begin
+            File.write(log_path, "Restarting after unexpected exit, crash, or test timeout\n")
+            worker.read_test_statuses(offsets)
+            expect(worker.instance_variable_get(:@last_batch_progress_at)).to be_nil
+
+            File.open(log_path, 'a') do |log|
+              log.puts("Test Case '-[BettermeUITests.ExampleUITests testOne]' passed (1.2 seconds).")
+            end
+            worker.read_test_statuses(offsets)
+            expect(worker.instance_variable_get(:@last_batch_progress_at)).not_to be_nil
+          ensure
+            $stdout = original_stdout
+          end
+        end
+      end
+
       it 'reads only the current run and its attempt logs' do
         Dir.mktmpdir do |directory|
           old_run = File.join(directory, 'run-old', 'attempt-1')

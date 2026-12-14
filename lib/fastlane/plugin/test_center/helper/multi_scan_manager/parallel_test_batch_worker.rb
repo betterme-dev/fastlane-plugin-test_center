@@ -8,6 +8,7 @@ module TestCenter
         attr_reader :pid
         
         DEFAULT_BATCH_INACTIVITY_TIMEOUT = 900
+        DEFAULT_BATCH_NO_PROGRESS_TIMEOUT = 2400
         DEFAULT_BATCH_STALL_KILL_GRACE = 120
         DEFAULT_KILLED_WORKER_REAP_GRACE = 60
 
@@ -170,12 +171,14 @@ module TestCenter
           @abandoned = false
           reset_stall_escalation
           note_worker_output
+          note_batch_progress
         end
 
         # Output after an escalation means the batch is alive again, usually because the step that
         # just ran sent it into a retry. Start the ladder over so a second stall in the same batch
         # is caught as well.
         def reset_stall_escalation
+          @escalation_reason = nil
           @simulators_shut_down = false
           @simulators_shut_down_at = nil
           @xcodebuild_stopped = false
@@ -194,6 +197,25 @@ module TestCenter
           @last_worker_output_at <= timestamp
         end
 
+        def no_progress_since?(timestamp)
+          return false if timestamp.nil? || @last_batch_progress_at.nil?
+
+          @last_batch_progress_at <= timestamp
+        end
+
+        # Each rung of the ladder has to be judged by the same measure that started it. A batch
+        # caught by the no-progress measure is writing the whole time, so asking whether it has
+        # been silent would hold the ladder on its first rung forever.
+        def stalled_since?(timestamp)
+          return no_progress_since?(timestamp) if @escalation_reason == :no_progress
+
+          silent_since?(timestamp)
+        end
+
+        def stall_phrase
+          @escalation_reason == :no_progress ? 'stuck' : 'silent'
+        end
+
         def batch_stall_kill_grace
           @options.fetch(:batch_stall_kill_grace, DEFAULT_BATCH_STALL_KILL_GRACE)
         end
@@ -208,13 +230,13 @@ module TestCenter
           return unless @simulators_shut_down
           return if batch_stall_kill_grace <= 0
           return if @pid.nil?
-          return unless silent_since?(@simulators_shut_down_at)
+          return unless stalled_since?(@simulators_shut_down_at)
           return if seconds_since(@simulators_shut_down_at) <= batch_stall_kill_grace
 
           @xcodebuild_stopped = true
           @xcodebuild_stopped_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           FastlaneCore::UI.important(
-            "Batch ##{@options[:batch_index] + 1} is still silent #{batch_stall_kill_grace} seconds after its simulator was shut down; stopping its xcodebuild"
+            "Batch ##{@options[:batch_index] + 1} is still #{stall_phrase} #{batch_stall_kill_grace} seconds after its simulator was shut down; stopping its xcodebuild"
           )
           kill_descendants(@pid)
         end
@@ -243,12 +265,12 @@ module TestCenter
           return unless @xcodebuild_stopped
           return if batch_stall_kill_grace <= 0
           return if @pid.nil?
-          return unless silent_since?(@xcodebuild_stopped_at)
+          return unless stalled_since?(@xcodebuild_stopped_at)
           return if seconds_since(@xcodebuild_stopped_at) <= batch_stall_kill_grace
 
           @worker_killed = true
           FastlaneCore::UI.important(
-            "Batch ##{@options[:batch_index] + 1} is still silent #{batch_stall_kill_grace} seconds after its xcodebuild was stopped; stopping the worker"
+            "Batch ##{@options[:batch_index] + 1} is still #{stall_phrase} #{batch_stall_kill_grace} seconds after its xcodebuild was stopped; stopping the worker"
           )
           begin
             Process.kill('KILL', @pid)
@@ -259,7 +281,18 @@ module TestCenter
 
         def note_worker_output
           @last_worker_output_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          reset_stall_escalation if @simulators_shut_down && !@worker_killed
+          return unless @escalation_reason == :silence
+          return unless @simulators_shut_down && !@worker_killed
+
+          reset_stall_escalation
+        end
+
+        # A test that reports passed, failed or skipped is the only proof that the batch is moving.
+        # Output on its own is not: a batch whose every test runs into the XCTest timeout keeps
+        # printing relaunch chatter for hours without finishing a single one.
+        def note_batch_progress
+          @last_batch_progress_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          reset_stall_escalation unless @worker_killed
         end
 
         def seconds_since_worker_output
@@ -268,26 +301,58 @@ module TestCenter
           Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_worker_output_at
         end
 
+        def seconds_since_batch_progress
+          return 0 if @last_batch_progress_at.nil?
+
+          Process.clock_gettime(Process::CLOCK_MONOTONIC) - @last_batch_progress_at
+        end
+
         def batch_inactivity_timeout
           @options.fetch(:batch_inactivity_timeout, DEFAULT_BATCH_INACTIVITY_TIMEOUT)
+        end
+
+        def batch_no_progress_timeout
+          @options.fetch(:batch_no_progress_timeout, DEFAULT_BATCH_NO_PROGRESS_TIMEOUT)
+        end
+
+        def stall_reason
+          if batch_inactivity_timeout.positive? && seconds_since_worker_output > batch_inactivity_timeout
+            :silence
+          elsif batch_no_progress_timeout.positive? && seconds_since_batch_progress > batch_no_progress_timeout
+            :no_progress
+          end
+        end
+
+        def stall_description
+          if @escalation_reason == :no_progress
+            "finished no test for #{batch_no_progress_timeout} seconds"
+          else
+            "wrote nothing for #{batch_inactivity_timeout} seconds"
+          end
         end
 
         # A wedged xcodebuild writes nothing and burns no CPU, so no exception ever reaches the
         # worker: it stays blocked reading the pty and the pool waits for it until the job's own
         # timeout. Shutting its simulator down is what frees it by hand, so do that — the batch
         # then fails like any other and the lost batch can be run again.
+        #
+        # A batch can also wedge while still writing: every test hits the XCTest timeout and
+        # xctest relaunches, which prints plenty and finishes nothing. That one is invisible to
+        # the inactivity measure, so judge progress as well and run the same ladder for it.
         def shutdown_stalled_simulators_if_needed
           return if @simulators_shut_down
-          return if batch_inactivity_timeout <= 0
-          return if seconds_since_worker_output <= batch_inactivity_timeout
+
+          reason = stall_reason
+          return if reason.nil?
 
           udids = Array(@options[:destination]).map { |destination| destination[/id=([^,]+)/, 1] }.compact
           return if udids.empty?
 
           @simulators_shut_down = true
+          @escalation_reason = reason
           @simulators_shut_down_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           FastlaneCore::UI.important(
-            "Batch ##{@options[:batch_index] + 1} wrote nothing for #{batch_inactivity_timeout} seconds; shutting its simulator down"
+            "Batch ##{@options[:batch_index] + 1} #{stall_description}; shutting its simulator down"
           )
           udids.each { |udid| `xcrun simctl shutdown #{udid} 2>/dev/null` }
         end
@@ -326,6 +391,7 @@ module TestCenter
                 end
                 status = test_status_from_xcodebuild(line, current[:attempts])
                 if status
+                  note_batch_progress
                   $stdout.puts(status)
                   $stdout.flush
                 end
