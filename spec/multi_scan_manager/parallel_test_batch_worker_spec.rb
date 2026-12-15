@@ -358,19 +358,67 @@ module TestCenter::Helper::MultiScanManager
         end
 
         # Left expired, the batch's own clock would call the retry stalled the moment it is noticed
-        # and shut down the simulator it is still booting.
+        # and shut down the simulator it is still booting. The stub the other examples lean on
+        # cannot show that — it answers the same number whatever the clock does — so put a real,
+        # genuinely stale timestamp on the batch and let the measure run for itself.
         it 'starts the batch window over for the retry' do
           worker = chatty_but_stuck_worker
-          worker.shutdown_stalled_simulators_if_needed
           allow(worker).to receive(:seconds_since).and_return(121)
           allow(worker).to receive(:descendant_pids).and_return([])
+          worker.shutdown_stalled_simulators_if_needed
           worker.stop_stalled_xcodebuild_if_needed
+          worker.instance_variable_set(
+            :@last_batch_progress_at,
+            Process.clock_gettime(Process::CLOCK_MONOTONIC) - 3600
+          )
           allow(worker).to receive(:seconds_since_batch_progress).and_call_original
           worker.note_worker_output
 
           expect(worker).not_to receive(:`)
 
           worker.shutdown_stalled_simulators_if_needed
+        end
+
+        # The worker is reused for batch after batch, so a batch that spends its reprieve must not
+        # leave the next one without any.
+        it 'hands the reprieves back for the next batch the worker runs' do
+          worker = chatty_but_stuck_worker
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          stall_the_ladder(worker)
+          worker.arm_stall_watchdog
+          stall_the_ladder(worker)
+
+          expect(Process).not_to receive(:kill)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
+        it 'can stop the worker again on a later batch' do
+          worker = chatty_but_stuck_worker
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          allow(Process).to receive(:kill)
+          stall_the_ladder(worker)
+          stall_the_ladder(worker)
+          worker.kill_stalled_worker_if_needed
+          worker.arm_stall_watchdog
+          stall_the_ladder(worker)
+          stall_the_ladder(worker)
+
+          expect(Process).to receive(:kill).with('KILL', 4242)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
+        # A worker given up on by #wait_for_exit still runs the batches after it.
+        it 'stops counting the worker as abandoned' do
+          worker = chatty_but_stuck_worker
+          worker.instance_variable_set(:@abandoned, true)
+
+          worker.arm_stall_watchdog
+
+          expect(worker.abandoned?).to be(false)
         end
 
         it 'stands down as soon as a test finishes' do

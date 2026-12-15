@@ -189,9 +189,10 @@ module TestCenter
         def arm_stall_watchdog
           @worker_killed = false
           @abandoned = false
-          @stall_reprieves_given = 0
           reset_stall_escalation
           note_worker_output
+          # Seeds both clocks and, because the kill flag is already cleared above, hands this
+          # batch its own reprieves.
           note_batch_progress
         end
 
