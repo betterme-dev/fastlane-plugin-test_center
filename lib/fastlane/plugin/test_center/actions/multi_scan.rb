@@ -402,6 +402,14 @@ module Fastlane
             default_value: 120
           ),
           FastlaneCore::ConfigItem.new(
+            key: :batch_stall_reprieve_count,
+            env_name: "FL_MULTI_SCAN_BATCH_STALL_REPRIEVE_COUNT",
+            description: "The number of times one batch may be spared the last escalation step because stopping its xcodebuild bought it a retry that is writing. Bounds what a batch that stalls again and again can cost before its worker is stopped. Set to 0 to turn it off",
+            type: Integer,
+            is_string: false,
+            default_value: 1
+          ),
+          FastlaneCore::ConfigItem.new(
             key: :batch_count,
             env_name: "FL_MULTI_SCAN_BATCH_COUNT",
             description: "The number of test batches to run through scan. Can be combined with :try_count",

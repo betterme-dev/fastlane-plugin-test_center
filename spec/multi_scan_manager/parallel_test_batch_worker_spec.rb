@@ -310,6 +310,53 @@ module TestCenter::Helper::MultiScanManager
           worker.kill_stalled_worker_if_needed
         end
 
+        def stall_the_ladder(worker)
+          worker.shutdown_stalled_simulators_if_needed
+          worker.stop_stalled_xcodebuild_if_needed
+          worker.note_worker_output
+        end
+
+        # One retry is worth the batch's window spent twice over; a batch that stalls the same way
+        # again and again is not worth the whole job's timeout.
+        it 'stops the worker on the next stall once the reprieve is spent' do
+          worker = chatty_but_stuck_worker
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          stall_the_ladder(worker)
+          stall_the_ladder(worker)
+
+          expect(Process).to receive(:kill).with('KILL', 4242)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
+        it 'is turned off by a :batch_stall_reprieve_count of zero' do
+          worker = chatty_but_stuck_worker(batch_stall_reprieve_count: 0)
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          stall_the_ladder(worker)
+
+          expect(Process).to receive(:kill).with('KILL', 4242)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
+        # A finished test is proof the batch is moving, unlike output on its own, so it has to be a
+        # full reset — reprieves included — or a batch that stalls twice an hour apart would run out
+        # of them on a run that was making progress all along.
+        it 'hands the reprieve back once a test finishes' do
+          worker = chatty_but_stuck_worker
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          stall_the_ladder(worker)
+          worker.note_batch_progress
+          stall_the_ladder(worker)
+
+          expect(Process).not_to receive(:kill)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
         # Left expired, the batch's own clock would call the retry stalled the moment it is noticed
         # and shut down the simulator it is still booting.
         it 'starts the batch window over for the retry' do

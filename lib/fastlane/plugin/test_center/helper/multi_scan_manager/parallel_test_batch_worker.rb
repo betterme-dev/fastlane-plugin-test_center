@@ -10,12 +10,14 @@ module TestCenter
         DEFAULT_BATCH_INACTIVITY_TIMEOUT = 900
         DEFAULT_BATCH_NO_PROGRESS_TIMEOUT = 2400
         DEFAULT_BATCH_STALL_KILL_GRACE = 120
+        DEFAULT_BATCH_STALL_REPRIEVE_COUNT = 1
         DEFAULT_KILLED_WORKER_REAP_GRACE = 60
 
         def initialize(options)
           super(options)
           @pipe_endpoint = nil
           @abandoned = false
+          @stall_reprieves_given = 0
           reset_stall_escalation
         end
 
@@ -187,6 +189,7 @@ module TestCenter
         def arm_stall_watchdog
           @worker_killed = false
           @abandoned = false
+          @stall_reprieves_given = 0
           reset_stall_escalation
           note_worker_output
           note_batch_progress
@@ -310,13 +313,24 @@ module TestCenter
           end
         end
 
+        def batch_stall_reprieve_count
+          @options.fetch(:batch_stall_reprieve_count, DEFAULT_BATCH_STALL_REPRIEVE_COUNT)
+        end
+
         # Stopping xcodebuild is meant to buy a retry inside the worker, and a retry spends minutes
         # booting a simulator and installing the app before any test finishes. Judged by the measure
         # that started the ladder, it still reads as the same stall, so the last rung takes down the
         # retry the step before it just bought. In this one window output is the only proof of life
         # a retry can give, so take it — and start the batch's own clock over, because the retry is
         # a fresh attempt at the batch and the ladder would otherwise fire again before it boots.
+        #
+        # Only so many times, though: a retry that stalls the same way is spared the same way, and
+        # an unbounded reprieve trades the lost batch for the whole job's timeout. Spending the
+        # batch's window twice over is worth one retry; it is not worth a night.
         def note_retry_after_stopped_xcodebuild
+          return if @stall_reprieves_given >= batch_stall_reprieve_count
+
+          @stall_reprieves_given += 1
           @last_batch_progress_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           reset_stall_escalation
         end
@@ -326,7 +340,12 @@ module TestCenter
         # printing relaunch chatter for hours without finishing a single one.
         def note_batch_progress
           @last_batch_progress_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          reset_stall_escalation unless @worker_killed
+          return if @worker_killed
+
+          # A finished test is the one thing that proves the batch is moving, so it hands the
+          # reprieves back too: whatever stalls this batch next is a stall of its own.
+          @stall_reprieves_given = 0
+          reset_stall_escalation
         end
 
         def seconds_since_worker_output
