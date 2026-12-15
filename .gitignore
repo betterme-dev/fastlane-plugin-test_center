@@ -22,3 +22,7 @@ fastlane/report.xml
 Pods
 spec/fixtures/malformed-report.html
 **/Podfile.lock
+
+# A newer xcresulttool writes a database into the bundle it reads, so the checked-in fixtures
+# grow one as soon as anything opens them.
+spec/fixtures/**/*.xcresult/database.sqlite3*
