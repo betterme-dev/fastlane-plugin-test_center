@@ -282,6 +282,50 @@ module TestCenter::Helper::MultiScanManager
           worker.stop_stalled_xcodebuild_if_needed
         end
 
+        # Stopping xcodebuild is meant to buy a retry inside the same worker, and a retry spends
+        # minutes booting a simulator and installing the app before its first test finishes. Judged
+        # by the measure that started the ladder, that retry still looks stalled.
+        it 'leaves the worker alone while the retry its stopped xcodebuild bought is writing' do
+          worker = chatty_but_stuck_worker
+          worker.shutdown_stalled_simulators_if_needed
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          worker.stop_stalled_xcodebuild_if_needed
+          worker.note_worker_output
+
+          expect(Process).not_to receive(:kill)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
+        it 'still stops a worker that its stopped xcodebuild never freed' do
+          worker = chatty_but_stuck_worker
+          worker.shutdown_stalled_simulators_if_needed
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          worker.stop_stalled_xcodebuild_if_needed
+
+          expect(Process).to receive(:kill).with('KILL', 4242)
+
+          worker.kill_stalled_worker_if_needed
+        end
+
+        # Left expired, the batch's own clock would call the retry stalled the moment it is noticed
+        # and shut down the simulator it is still booting.
+        it 'starts the batch window over for the retry' do
+          worker = chatty_but_stuck_worker
+          worker.shutdown_stalled_simulators_if_needed
+          allow(worker).to receive(:seconds_since).and_return(121)
+          allow(worker).to receive(:descendant_pids).and_return([])
+          worker.stop_stalled_xcodebuild_if_needed
+          allow(worker).to receive(:seconds_since_batch_progress).and_call_original
+          worker.note_worker_output
+
+          expect(worker).not_to receive(:`)
+
+          worker.shutdown_stalled_simulators_if_needed
+        end
+
         it 'stands down as soon as a test finishes' do
           worker = chatty_but_stuck_worker
           worker.shutdown_stalled_simulators_if_needed

@@ -299,9 +299,25 @@ module TestCenter
 
         def note_worker_output
           @last_worker_output_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          return unless @escalation_reason == :silence
-          return unless @simulators_shut_down && !@worker_killed
+          return if @worker_killed
+          return unless @simulators_shut_down
 
+          case @escalation_reason
+          when :silence
+            reset_stall_escalation
+          when :no_progress
+            note_retry_after_stopped_xcodebuild if @xcodebuild_stopped
+          end
+        end
+
+        # Stopping xcodebuild is meant to buy a retry inside the worker, and a retry spends minutes
+        # booting a simulator and installing the app before any test finishes. Judged by the measure
+        # that started the ladder, it still reads as the same stall, so the last rung takes down the
+        # retry the step before it just bought. In this one window output is the only proof of life
+        # a retry can give, so take it — and start the batch's own clock over, because the retry is
+        # a fresh attempt at the batch and the ladder would otherwise fire again before it boots.
+        def note_retry_after_stopped_xcodebuild
+          @last_batch_progress_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           reset_stall_escalation
         end
 
