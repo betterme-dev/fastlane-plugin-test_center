@@ -32,7 +32,7 @@ module TestCenter::Helper::MultiScanManager
       source = File.read(Scan::Runner.instance_method(:test_app).source_location.first)
       body = source[/def test_app.*?\n    end\n/m]
       expect(body.index('Simulator.reset(')).to be < body.index('prelaunch_simulators')
-      expect(body.index('prelaunch_simulators')).to be < body.index('execute(')
+      expect(body.index('prelaunch_simulators')).to be < body.index(/^ +execute\b/)
     end
   end
 
