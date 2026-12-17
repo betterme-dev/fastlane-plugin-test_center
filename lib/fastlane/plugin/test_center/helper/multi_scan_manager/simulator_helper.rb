@@ -11,6 +11,9 @@ module TestCenter
           @all_simulators = FastlaneCore::DeviceManager.simulators('iOS') 
         end
 
+        # True when every simulator the clones were made from was erased by this process.
+        attr_reader :cloned_from_erased
+
         def setup
           if @options[:parallel_testrun_count] > 1 && @options.fetch(:pre_delete_cloned_simulators, true)
             delete_multi_scan_cloned_simulators
@@ -80,6 +83,9 @@ module TestCenter
             !found_simulator.nil?
           end
           original_simulators.each(&:shutdown)
+          @cloned_from_erased = original_simulators.any? && original_simulators.all? do |simulator|
+            FastlaneCore::DeviceManager::Device.erased[simulator.udid]
+          end
           (0...run_count).each do |batch_index|
             cloned_simulators << []
             original_simulators.each do |simulator|

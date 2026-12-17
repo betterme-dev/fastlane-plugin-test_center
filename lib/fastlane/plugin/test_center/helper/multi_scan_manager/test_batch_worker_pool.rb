@@ -59,6 +59,7 @@ module TestCenter
 
         def setup_parallel_workers
           setup_cloned_simulators
+          FastlaneCore::UI.message("Fresh simulators are #{pristine_clones? ? 'clean, keeping them as they are' : 'not known to be clean, erasing them'}") if @options[:platform] == :ios_simulator
           desired_worker_count = @options[:parallel_testrun_count]
           @workers = []
           (0...desired_worker_count).each do |worker_index|
@@ -85,13 +86,15 @@ module TestCenter
         # :reset_simulator already erased the original before the build, and it then had the whole
         # build to boot and settle; nothing was installed on it before it was cloned. Erasing the
         # clones again throws that away and makes all of them set iOS up at the same moment, which
-        # is what starves the first tests. Without a build of its own multi_scan has not erased
-        # the original, so nothing is known about what its clones inherited.
+        # is what starves the first tests. When multi_scan did not build, or the erase did not go
+        # through, nothing is known about what the clones inherited, so they are erased as before.
         def pristine_clones?
           return false unless @options[:platform] == :ios_simulator
           return false if @options[:reuse_simulators_for_parallel_testruns]
 
-          !@options[:test_without_building]
+          return false if @options[:test_without_building]
+
+          @simhelper&.cloned_from_erased == true
         end
 
         def buildlog_path_for_worker(worker_index)

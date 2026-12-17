@@ -68,15 +68,48 @@ module TestCenter::Helper::MultiScanManager
   end
 
   describe 'TestBatchWorkerPool#pristine_clones?' do
-    def pristine?(options)
-      TestBatchWorkerPool.new({ platform: :ios_simulator }.merge(options)).pristine_clones?
+    def pristine?(erased: true, **options)
+      pool = TestBatchWorkerPool.new({ platform: :ios_simulator }.merge(options))
+      pool.instance_variable_set(:@simhelper, OpenStruct.new(cloned_from_erased: erased))
+      pool.pristine_clones?
     end
 
     it 'trusts only clones of a simulator this run has erased and built for' do
-      expect(pristine?({})).to eq(true)
+      expect(pristine?).to eq(true)
       expect(pristine?(test_without_building: true)).to eq(false)
       expect(pristine?(reuse_simulators_for_parallel_testruns: true)).to eq(false)
       expect(pristine?(platform: :mac)).to eq(false)
+      expect(pristine?(erased: false)).to eq(false)
+    end
+  end
+
+  describe 'the erase a clone relies on' do
+    def original(udid)
+      FastlaneCore::DeviceManager::Device.new(name: 'iPhone', udid: udid, os_type: 'iOS', os_version: '27.2', state: 'Shutdown', is_simulator: true)
+    end
+
+    def clone_of(device)
+      allow(FastlaneCore::DeviceManager).to receive(:simulators).and_return([device])
+      allow(Scan).to receive(:config).and_return(destination: ["platform=iOS Simulator,id=#{device.udid}"])
+      allow(device).to receive(:clone).and_return(double(udid: 'clone', ios_version: '27.2', rename: nil))
+      helper = SimulatorHelper.new(parallel_testrun_count: 1)
+      helper.clone_destination_simulators(1)
+      helper.cloned_from_erased
+    end
+
+    before(:each) { FastlaneCore::DeviceManager::Device.erased.clear }
+
+    it 'counts only when it went through' do
+      { 'GOOD' => 'true', 'BAD' => 'false' }.each do |udid, command|
+        device = original(udid)
+        allow(device).to receive(:`) { system(command) }
+        device.reset
+        expect(clone_of(device)).to eq(udid == 'GOOD')
+      end
+    end
+
+    it 'does not count when nobody erased the original' do
+      expect(clone_of(original('NEVER'))).to eq(false)
     end
   end
 end

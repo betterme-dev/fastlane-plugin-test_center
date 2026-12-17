@@ -13,6 +13,20 @@ module FastlaneCore
         )
       end
 
+      # fastlane's own #reset ignores whether the erase worked. Remember it, so that nobody takes a
+      # simulator for a clean one when it still holds what an earlier run left on it.
+      def self.erased
+        @erased ||= {}
+      end
+
+      def reset
+        UI.message("Resetting #{self}")
+        shutdown
+        `xcrun simctl erase #{self.udid}`
+        Device.erased[self.udid] = $?.success?
+        UI.important("Could not erase #{self}") unless Device.erased[self.udid]
+      end
+
       def rename(newname)
         `xcrun simctl rename #{self.udid} '#{newname}'`
         self.name = newname
