@@ -94,6 +94,8 @@ module TestCenter
             end
           end
           close_parent_process_writer
+          # The next batch of this worker gets a simulator this one has used.
+          @options.delete(:pristine_simulators)
           start_test_status_monitor if @monitor_log_path
         end
 

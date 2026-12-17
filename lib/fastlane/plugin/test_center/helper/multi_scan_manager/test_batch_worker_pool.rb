@@ -59,6 +59,8 @@ module TestCenter
 
         def setup_parallel_workers
           setup_cloned_simulators
+          FastlaneCore::UI.message("Fresh simulators are #{pristine_clones? ? 'clean, keeping them as they are' : 'not known to be clean, erasing them'}") if @options[:platform] == :ios_simulator
+          wait_for_all_clones if pristine_clones?
           desired_worker_count = @options[:parallel_testrun_count]
           @workers = []
           (0...desired_worker_count).each do |worker_index|
@@ -78,7 +80,38 @@ module TestCenter
           options[:derived_data_path] = derived_data_path_for_worker(worker_index)
           options[:batch_index] = worker_index
           options[:test_batch_results] = @options[:test_batch_results]
+          options[:pristine_simulators] = pristine_clones?
           options
+        end
+
+        # A batch that starts on the first ready clone runs its first test while the others are still
+        # booting and the machine is at its busiest, so no batch starts before every clone answers.
+        # They share one deadline, so a clone that never answers costs the timeout once and not once
+        # per clone. Only the notification service is checked: other services, Health for one, can
+        # still be silent after this.
+        def wait_for_all_clones
+          timeout = @options[:simulator_ready_timeout].to_i
+          return unless timeout.positive?
+
+          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+          @clones.flatten.each do |simulator|
+            left = (deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)).ceil
+            SimulatorHelper.wait_until_ready(simulator.udid, [left, 1].max)
+          end
+        end
+
+        # :reset_simulator already erased the original before the build, and it then had the whole
+        # build to boot and settle; nothing was installed on it before it was cloned. Erasing the
+        # clones again throws that away and makes all of them set iOS up at the same moment, which
+        # is what starves the first tests. When multi_scan did not build, or the erase did not go
+        # through, nothing is known about what the clones inherited, so they are erased as before.
+        def pristine_clones?
+          return false unless @options[:platform] == :ios_simulator
+          return false if @options[:reuse_simulators_for_parallel_testruns]
+
+          return false if @options[:test_without_building]
+
+          @simhelper&.cloned_from_erased == true
         end
 
         def buildlog_path_for_worker(worker_index)
