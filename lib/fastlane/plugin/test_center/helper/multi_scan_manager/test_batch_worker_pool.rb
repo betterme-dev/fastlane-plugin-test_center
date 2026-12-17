@@ -84,10 +84,11 @@ module TestCenter
           options
         end
 
-        # Booting the clones is what loads the machine, and the load only drops once the last one is
-        # up. A batch that starts on the first ready clone runs its tests through that peak, where the
-        # app does not get its configuration in time and resetting Health access times out. They share
-        # one deadline, so a clone that never answers costs the timeout once and not once per clone.
+        # A batch that starts on the first ready clone runs its first test while the others are still
+        # booting and the machine is at its busiest, so no batch starts before every clone answers.
+        # They share one deadline, so a clone that never answers costs the timeout once and not once
+        # per clone. Only the notification service is checked: other services, Health for one, can
+        # still be silent after this.
         def wait_for_all_clones
           timeout = @options[:simulator_ready_timeout].to_i
           return unless timeout.positive?
