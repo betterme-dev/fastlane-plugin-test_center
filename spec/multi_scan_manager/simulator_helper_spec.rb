@@ -369,5 +369,71 @@ module TestCenter::Helper::MultiScanManager
 
       end
     end
+
+    describe '.wait_until_ready' do
+      before(:each) do
+        allow(SimulatorHelper).to receive(:sleep)
+        @clock = 0
+        allow(Process).to receive(:clock_gettime) { @clock }
+      end
+
+      it 'asks the notification service of that simulator' do
+        expect(SimulatorHelper).to receive(:command_succeeds_before?)
+          .with(300, ['xcrun', 'simctl', 'push', 'A00', 'com.apple.Preferences', /\.json\z/]).and_return(true)
+        expect(SimulatorHelper.wait_until_ready('A00', 300)).to eq(true)
+      end
+
+      it 'sends a visible push, since the service refuses a silent one' do
+        allow(SimulatorHelper).to receive(:command_succeeds_before?) do |_, command|
+          expect(JSON.parse(File.read(command.last))).to eq('aps' => { 'alert' => 'ready?' })
+          true
+        end
+        SimulatorHelper.wait_until_ready('A00', 300)
+      end
+
+      it 'says why the simulator kept refusing' do
+        allow(SimulatorHelper).to receive(:command_succeeds_before?).and_wrap_original do |original, deadline, _|
+          result = original.call(deadline, ['sh', '-c', 'echo no such service >&2; exit 1'])
+          @clock += 400
+          result
+        end
+        expect(FastlaneCore::UI).to receive(:important).with(/Last error: no such service/)
+        SimulatorHelper.wait_until_ready('A00', 300)
+      end
+
+      it 'asks again while the simulator refuses' do
+        expect(SimulatorHelper).to receive(:command_succeeds_before?).and_return(false, false, true)
+        expect(SimulatorHelper.wait_until_ready('A00', 300)).to eq(true)
+      end
+
+      it 'gives up at the timeout without raising or touching the simulator' do
+        allow(SimulatorHelper).to receive(:command_succeeds_before?) { @clock += 200; false }
+        expect(SimulatorHelper).not_to receive(:`)
+        expect(FastlaneCore::UI).to receive(:important).with(/A00 did not answer within 300 seconds/)
+        expect(SimulatorHelper.wait_until_ready('A00', 300)).to eq(false)
+      end
+
+      it 'does nothing when it is turned off' do
+        expect(SimulatorHelper).not_to receive(:command_succeeds_before?)
+        expect(SimulatorHelper.wait_until_ready('A00', 0)).to eq(true)
+      end
+    end
+
+    describe '.command_succeeds_before?' do
+      def deadline_in(seconds)
+        Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      end
+
+      it 'tells success from failure' do
+        expect(SimulatorHelper.command_succeeds_before?(deadline_in(10), ['true'])).to eq(true)
+        expect(SimulatorHelper.command_succeeds_before?(deadline_in(10), ['false'])).to eq(false)
+      end
+
+      it 'kills a command that hangs past the deadline' do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        expect(SimulatorHelper.command_succeeds_before?(deadline_in(0.3), ['sleep', '30'])).to eq(false)
+        expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 5
+      end
+    end
   end
 end

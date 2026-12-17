@@ -1,3 +1,6 @@
+require 'json'
+require 'tempfile'
+
 module TestCenter
   module Helper
     module MultiScanManager
@@ -95,6 +98,62 @@ module TestCenter
         def delete_multi_scan_cloned_simulators
           FastlaneCore::DeviceManager.simulators('iOS').each do |simulator|
             simulator.delete if /#{self.class.name}<\d+>/ =~ simulator.name
+          end
+        end
+
+        # Any app that ships with every iOS simulator will do: it only has to be a valid target.
+        READINESS_PROBE_BUNDLE_ID = 'com.apple.Preferences'
+        READINESS_PROBE_INTERVAL = 1
+
+        # `simctl boot`, and even `simctl bootstatus`, return long before a fresh clone's
+        # notification service answers when several clones start at once. An app that calls
+        # UNUserNotificationCenter while it launches then hangs on its main thread, and the first
+        # test of the batch fails on a launch that takes minutes. A simulated push goes through that
+        # same service and returns only once it answers, so use it to tell when the clone is usable.
+        #
+        # This only ever waits. A simulator that does not answer in time is left as it is and gets
+        # its tests anyway, because restarting it here would lose the batch.
+        def self.wait_until_ready(udid, timeout)
+          return true unless timeout.positive?
+
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          deadline = started + timeout
+          Tempfile.create(['multi-scan-readiness', '.json']) do |payload|
+            # It has to be a visible one: the service refuses a silent push whatever state it is in.
+            payload.write(JSON.generate(aps: { alert: 'ready?' }))
+            payload.flush
+            command = ['xcrun', 'simctl', 'push', udid, READINESS_PROBE_BUNDLE_ID, payload.path]
+            until command_succeeds_before?(deadline, command)
+              if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+                FastlaneCore::UI.important("Simulator #{udid} did not answer within #{timeout} seconds; starting its tests anyway. Last error: #{@last_probe_error || 'none, it hung'}")
+                return false
+              end
+              sleep READINESS_PROBE_INTERVAL
+            end
+          end
+          waited = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round
+          FastlaneCore::UI.message("Simulator #{udid} was ready after #{waited} seconds")
+          true
+        end
+
+        # simctl itself hangs for as long as the service does, so it needs a deadline of its own.
+        def self.command_succeeds_before?(deadline, command)
+          Tempfile.create('multi-scan-readiness-error') do |error|
+            pid = Process.spawn(*command, out: File::NULL, err: error)
+            loop do
+              _, status = Process.waitpid2(pid, Process::WNOHANG)
+              if status
+                @last_probe_error = File.read(error.path).split.join(' ') unless status.success?
+                return status.success?
+              end
+
+              if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+                Process.kill('KILL', pid)
+                Process.waitpid(pid)
+                return false
+              end
+              sleep 0.1
+            end
           end
         end
 

@@ -78,7 +78,20 @@ module TestCenter
           options[:derived_data_path] = derived_data_path_for_worker(worker_index)
           options[:batch_index] = worker_index
           options[:test_batch_results] = @options[:test_batch_results]
+          options[:pristine_simulators] = pristine_clones?
           options
+        end
+
+        # :reset_simulator already erased the original before the build, and it then had the whole
+        # build to boot and settle; nothing was installed on it before it was cloned. Erasing the
+        # clones again throws that away and makes all of them set iOS up at the same moment, which
+        # is what starves the first tests. Without a build of its own multi_scan has not erased
+        # the original, so nothing is known about what its clones inherited.
+        def pristine_clones?
+          return false unless @options[:platform] == :ios_simulator
+          return false if @options[:reuse_simulators_for_parallel_testruns]
+
+          !@options[:test_without_building]
         end
 
         def buildlog_path_for_worker(worker_index)

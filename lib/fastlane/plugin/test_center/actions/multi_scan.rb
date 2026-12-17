@@ -394,6 +394,14 @@ module Fastlane
             default_value: 2400
           ),
           FastlaneCore::ConfigItem.new(
+            key: :simulator_ready_timeout,
+            env_name: "FL_MULTI_SCAN_SIMULATOR_READY_TIMEOUT",
+            description: "Seconds a parallel batch waits for its simulator's notification service to answer before its tests start. A fresh clone reports itself booted well before that, and an app launched in between can hang. When the time runs out the tests start anyway. Set to 0 to turn it off",
+            type: Integer,
+            is_string: false,
+            default_value: 300
+          ),
+          FastlaneCore::ConfigItem.new(
             key: :batch_stall_kill_grace,
             env_name: "FL_MULTI_SCAN_BATCH_STALL_KILL_GRACE",
             description: "Seconds a stalled batch gets between escalation steps: first its xcodebuild is stopped so the batch can be run again, then, if it is still silent, the worker itself. Covers an xcodebuild that does not notice its device is gone. Set to 0 to turn it off",
