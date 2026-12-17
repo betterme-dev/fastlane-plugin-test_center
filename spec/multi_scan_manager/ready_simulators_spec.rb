@@ -83,6 +83,33 @@ module TestCenter::Helper::MultiScanManager
     end
   end
 
+  describe 'TestBatchWorkerPool#setup_parallel_workers' do
+    def set_up(erased:, timeout: 300)
+      clones = %w[A B].map { |udid| [double(udid: udid, shutdown: nil, disable_hardware_keyboard: nil, boot: nil, delete: nil)] }
+      helper = double(setup: nil, parallel_destination_simulators: clones, cloned_from_erased: erased)
+      allow(SimulatorHelper).to receive(:new).and_return(helper)
+      pool = TestBatchWorkerPool.new(platform: :ios_simulator, parallel_testrun_count: 2, simulator_ready_timeout: timeout)
+      allow(pool).to receive(:at_exit)
+      pool.setup_parallel_workers
+    end
+
+    it 'waits for every clone before there is a worker to run tests, on one shared deadline' do
+      clock = 0
+      allow(Process).to receive(:clock_gettime) { clock }
+      events = []
+      allow(SimulatorHelper).to receive(:wait_until_ready) { |udid, left| events << [udid, left]; clock += 290 }
+      allow(ParallelTestBatchWorker).to receive(:new) { events << :worker }
+      set_up(erased: true)
+      expect(events).to eq([['A', 300], ['B', 10], :worker, :worker])
+    end
+
+    it 'leaves the wait to the workers when they erase the clones, and skips it when it is off' do
+      expect(SimulatorHelper).not_to receive(:wait_until_ready)
+      set_up(erased: false)
+      set_up(erased: true, timeout: 0)
+    end
+  end
+
   describe 'the erase a clone relies on' do
     def original(udid)
       FastlaneCore::DeviceManager::Device.new(name: 'iPhone', udid: udid, os_type: 'iOS', os_version: '27.2', state: 'Shutdown', is_simulator: true)
