@@ -325,6 +325,36 @@ module TestCenter::Helper::MultiScanManager
 
     end
 
+    describe '.delete_clones_of' do
+      it 'deletes only the clones the given process made' do
+        clone_name = 'iPad Pro Clone 1 TestCenter::Helper::MultiScanManager::SimulatorHelper'
+        simulators = [
+          OpenStruct.new(name: 'iPad Pro'),
+          OpenStruct.new(name: "#{clone_name}<42>"),
+          OpenStruct.new(name: "#{clone_name}<421>"),
+          OpenStruct.new(name: "#{clone_name}<142>")
+        ]
+        allow(FastlaneCore::DeviceManager).to receive(:simulators).and_return(simulators)
+        expect(simulators[1]).to receive(:delete)
+        [0, 2, 3].each { |index| expect(simulators[index]).not_to receive(:delete) }
+
+        SimulatorHelper.delete_clones_of(42)
+      end
+
+      it 'recognises the clones this process made' do
+        allow(::Scan).to receive(:config).and_return(destination: ['platform=iOS Simulator,id=ABC'])
+        clone = OpenStruct.new
+        allow(clone).to receive(:rename) { |name| clone.name = name }
+        original = OpenStruct.new(name: 'iPhone 17', udid: 'ABC', clone: clone)
+        allow(original).to receive(:clone).and_return(clone)
+        allow(FastlaneCore::DeviceManager).to receive(:simulators).and_return([original, clone])
+        SimulatorHelper.new(parallel_testrun_count: 1).clone_destination_simulators(1)
+
+        expect(clone).to receive(:delete)
+        SimulatorHelper.delete_clones_of(Process.pid)
+      end
+    end
+
     describe '.call_simulator_started_callback' do
       it 'returns early if the callback option is not set' do
         devices = [ OpenStruct.new ]

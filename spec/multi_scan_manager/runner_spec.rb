@@ -385,6 +385,156 @@ module TestCenter::Helper::MultiScanManager
       end
     end
 
+    describe 'several devices at the same time' do
+      let(:iphone_udid) { '194E8418-5B34-4919-978F-50D313EC1086' }
+      let(:ipad_udid) { 'C3C9E104-8A3C-4BD0-9285-2112D3F783FA' }
+      let(:iphone) { OpenStruct.new(name: 'iPhone 17', udid: iphone_udid) }
+      let(:ipad) { OpenStruct.new(name: 'iPad mini', udid: ipad_udid) }
+      let(:pool) { instance_double(DeviceProcessPool) }
+
+      before(:each) do
+        @scan_config = { destination: [iphone_udid, ipad_udid].map { |udid| "platform=iOS Simulator,id=#{udid}" } }
+        allow(Scan).to receive(:config).and_return(@scan_config)
+        @scan_devices = Scan.devices
+        Scan.devices = [iphone, ipad]
+        allow(FastlaneCore::DeviceManager).to receive(:simulators).and_return([iphone, ipad])
+        allow(Fastlane::Actions).to receive(:sh) { |command, **| "iDevice (#{command.split.last}) (Shutdown)" }
+        allow(SimulatorHelper).to receive(:new).and_return(instance_double(SimulatorHelper, setup: nil))
+        allow(SimulatorHelper).to receive(:delete_clones_of)
+        @mock_test_collector.xctestrun_path = '/build/tests.xctestrun'
+        allow(@mock_test_collector).to receive(:batches).and_return([['A/B/c'], ['A/B/d'], ['A/B/e']])
+        allow(TestCenter::Helper::TestCollector).to receive(:xctestrun_filepath).and_return('/build/tests.xctestrun')
+      end
+
+      after(:each) { Scan.devices = @scan_devices }
+
+      def runner(options = {})
+        Runner.new({
+          platform: :ios_simulator,
+          output_directory: './output',
+          buildlog_path: './logs',
+          derived_data_path: '/build',
+          try_count: 2,
+          parallel_device_count: 2,
+          parallel_testrun_count: 3
+        }.merge(options))
+      end
+
+      def run_in_this_process(results = [true, true])
+        allow(DeviceProcessPool).to receive(:new) do |devices, count, **|
+          @devices = devices
+          @process_count = count
+          pool
+        end
+        allow(pool).to receive(:run) do |&block|
+          # Only one: what a process does to the globals is meant to stay in it.
+          block.call(@devices.last)
+          results.all?
+        end
+      end
+
+      it 'keeps to one device after another by default' do
+        expect(DeviceProcessPool).not_to receive(:new)
+        [1, nil].each do |count|
+          serial = runner(parallel_device_count: count)
+          expect(serial).to receive(:run_test_batches).twice.and_return(true)
+          serial.run
+        end
+      end
+
+      it 'needs no processes for one device' do
+        @scan_config[:destination].pop
+        expect(DeviceProcessPool).not_to receive(:new)
+        single = runner
+        expect(single).to receive(:run_test_batches).once.and_return(true)
+        single.run
+      end
+
+      it 'gives every device a process' do
+        run_in_this_process
+        parallel = runner
+        allow(parallel).to receive(:run_test_batches).and_return(true)
+        expect(parallel.run).to be true
+        expect(@devices.map(&:udid)).to eq([iphone_udid, ipad_udid])
+        expect(@devices.map(&:name)).to eq(['iPhone 17', 'iPad mini'])
+        expect(@process_count).to eq(2)
+      end
+
+      it 'fails when a device failed' do
+        run_in_this_process([true, false])
+        parallel = runner
+        allow(parallel).to receive(:run_test_batches).and_return(true)
+        expect(parallel.run).to be false
+      end
+
+      it 'leaves a process with nothing but its own device, folders and logs' do
+        run_in_this_process
+        parallel = runner(destination: @scan_config[:destination].dup)
+        seen = nil
+        allow(parallel).to receive(:run_test_batches) do
+          seen = parallel.instance_variable_get(:@options).dup
+          seen[:scan_destination] = Scan.config[:destination].dup
+          true
+        end
+        parallel.run
+
+        expect(seen[:scan_destination]).to eq(["platform=iOS Simulator,id=#{ipad_udid}"])
+        expect(seen[:destination]).to eq(["platform=iOS Simulator,id=#{ipad_udid}"])
+        expect(Scan.devices).to eq([ipad])
+        expect(seen[:output_directory]).to eq("./output/#{ipad_udid}")
+        expect(seen[:buildlog_path]).to eq("./logs/#{ipad_udid}")
+        expect(seen[:derived_data_path]).not_to eq('/build')
+        expect(seen[:xctestrun]).to eq('/build/tests.xctestrun')
+        expect(seen[:try_count]).to eq(2)
+        expect(seen[:parallel_testrun_count]).to eq(3)
+      end
+
+      it 'deletes left over clones once, before the processes start' do
+        run_in_this_process
+        helper = instance_double(SimulatorHelper)
+        expect(SimulatorHelper).to receive(:new).with(hash_including(parallel_testrun_count: 3, pre_delete_cloned_simulators: true)).once.and_return(helper)
+        expect(helper).to receive(:setup).once.ordered
+        expect(pool).to receive(:run).ordered do |&block|
+          block.call(@devices.first)
+        end
+        parallel = runner
+        allow(parallel).to receive(:run_test_batches) do
+          expect(parallel.instance_variable_get(:@options)[:pre_delete_cloned_simulators]).to be false
+          true
+        end
+        parallel.run
+      end
+
+      it 'has a process delete its own clones, unless they are to be reused' do
+        cleanups = []
+        allow(pool).to receive(:run).and_return(true)
+        allow(DeviceProcessPool).to receive(:new) do |*, cleanup:|
+          cleanups << cleanup
+          pool
+        end
+        runner.run
+        runner(reuse_simulators_for_parallel_testruns: true).run
+
+        expect(SimulatorHelper).to receive(:delete_clones_of).with(77).once
+        cleanups.each { |cleanup| cleanup.call(77) }
+      end
+
+      it 'refuses a destination without a simulator id' do
+        @scan_config[:destination] << 'platform=iOS Simulator,name=iPhone 17'
+        expect { runner.run }.to raise_error(FastlaneCore::Interface::FastlaneError, /needs the id/)
+      end
+
+      it 'warns about more simulators at once than CoreSimulator handles' do
+        run_in_this_process
+        allow(FastlaneCore::UI).to receive(:important)
+        expect(FastlaneCore::UI).to receive(:important).with(/8 simulators/)
+        allow(@mock_test_collector).to receive(:batches).and_return([%w[A/B/c A/B/d A/B/e A/B/f]])
+        parallel = runner(parallel_testrun_count: 4)
+        allow(parallel).to receive(:run_test_batches).and_return(true)
+        parallel.run
+      end
+    end
+
     describe 'collate_batched_reports' do
       it 'does nothing if there are fewer than 2 batches' do
         runner = Runner.new({})

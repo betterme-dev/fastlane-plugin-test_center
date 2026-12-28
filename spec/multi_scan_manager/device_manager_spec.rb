@@ -45,6 +45,20 @@ module FastlaneCore
       end
     end
 
+    describe '#disable_hardware_keyboard' do
+      it 'takes turns with other processes at the one file they all rewrite' do
+        device = DeviceManager::Device.new(name: 'biceps', udid: 'ABC', os_type: 'iOS', os_version: '10.2', state: 'Shutdown', is_simulator: true)
+        lock_was_free = nil
+        allow(device).to receive(:`) do
+          File.open(DeviceManager::Device.keyboard_preferences_lock) do |file|
+            lock_was_free = file.flock(File::LOCK_EX | File::LOCK_NB)
+          end
+        end
+        device.disable_hardware_keyboard
+        expect(lock_was_free).to be false
+      end
+    end
+
     describe '#boot' do
       it 'properly boots the simulator' do
         original = DeviceManager::Device.new(

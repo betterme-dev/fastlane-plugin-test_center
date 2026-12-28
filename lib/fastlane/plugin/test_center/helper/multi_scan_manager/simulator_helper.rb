@@ -92,13 +92,21 @@ module TestCenter
               cloned_simulator = simulator.clone
               new_first_name = simulator.name.sub(/( ?\(.*| ?$)/, " Clone #{batch_index + 1}")
               FastlaneCore::UI.verbose("Cloned simulator #{simulator.name} to (name=#{new_first_name}, udid=#{cloned_simulator.udid}, OS=#{cloned_simulator.ios_version})")
-              new_last_name = "#{self.class.name}<#{self.object_id}>"
+              # The pid tells the clones of processes that test different devices at the same time apart.
+              new_last_name = "#{self.class.name}<#{Process.pid}>"
               cloned_simulator.rename("#{new_first_name} #{new_last_name}")
 
               cloned_simulators.last << cloned_simulator
             end
           end
           cloned_simulators
+        end
+
+        # Only the clones the given process has made, however far it got with them.
+        def self.delete_clones_of(pid)
+          FastlaneCore::DeviceManager.simulators('iOS').each do |simulator|
+            simulator.delete if simulator.name.end_with?("#{name}<#{pid}>")
+          end
         end
 
         def delete_multi_scan_cloned_simulators

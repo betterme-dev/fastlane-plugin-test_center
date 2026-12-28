@@ -173,6 +173,30 @@ module TestCenter::Helper::MultiScanManager
         end
       end
 
+      it 'starts no batch before the clones of the other devices are ready as well' do
+        allow(@mocked_simulator_helper).to receive(:cloned_from_erased).and_return(true)
+        warmup = instance_double(CloneWarmup)
+        allow(CloneWarmup).to receive(:new).with('/tmp/warmup.lock').and_return(warmup)
+        steps = []
+        allow(warmup).to receive(:hold) do |&block|
+          steps << :hold
+          block.call
+          steps << :release
+        end
+        allow(warmup).to receive(:wait_for_others) { steps << :wait_for_others }
+        allow(SimulatorHelper).to receive(:wait_until_ready) { steps << :ready }
+        allow(ParallelTestBatchWorker).to receive(:new) { steps << :worker }
+
+        TestBatchWorkerPool.new(
+          parallel_testrun_count: 4,
+          platform: :ios_simulator,
+          simulator_ready_timeout: 300,
+          clone_warmup_lock: '/tmp/warmup.lock'
+        ).setup_workers
+
+        expect(steps.chunk_while { |a, b| a == b }.map(&:first)).to eq(%i[hold ready release wait_for_others worker])
+      end
+
       describe '#wait_for_worker' do
         it 'returns 4 ParallelTestBatchWorkers if each has not started working' do
           pool = TestBatchWorkerPool.new(parallel_testrun_count: 4)

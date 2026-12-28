@@ -102,6 +102,53 @@ module Fastlane::Actions
       end
     end
 
+    describe 'a run on several devices' do
+      def junit(name, failed)
+        body = failed ? '<failure message="wrong colour" type="Failure">Menu.swift:3</failure>' : ''
+        <<~XML
+          <?xml version="1.0" encoding="UTF-8"?>
+          <testsuites name="UITests.xctest" tests="1" failures="#{failed ? 1 : 0}">
+            <testsuite name="Menu" tests="1" failures="#{failed ? 1 : 0}"><testcase classname="Menu" name="#{name}">#{body}</testcase></testsuite>
+          </testsuites>
+        XML
+      end
+
+      it 'still reports a test that failed on one device and passed on the other' do
+        allow(MultiScanAction).to receive(:other_action).and_return(
+          OpenStruct.new.tap do |actions|
+            def actions.tests_from_junit(junit:)
+              config = FastlaneCore::Configuration.create(Fastlane::Actions::TestsFromJunitAction.available_options, { junit: junit })
+              Fastlane::Actions::TestsFromJunitAction.run(config)
+            end
+          end
+        )
+        [%w[AAA BBB], %w[BBB AAA]].each do |passing, failing|
+          Dir.mktmpdir do |dir|
+            { passing => false, failing => true }.each do |udid, failed|
+              FileUtils.mkdir_p(File.join(dir, udid))
+              File.write(File.join(dir, udid, 'report.xml'), junit('testColour', failed))
+            end
+            summary = MultiScanAction.run_summary({ output_types: 'junit', output_files: 'report.xml', output_directory: dir }, false)
+            expect(summary).to include(result: false, total_tests: 2, passing_testcount: 1, failed_testcount: 1)
+            expect(summary[:failed_tests]).to eq(['UITests/Menu/testColour'])
+          end
+        end
+      end
+    end
+
+    describe ':parallel_device_count' do
+      let(:option) { MultiScanAction.available_options.find { |item| item.key == :parallel_device_count } }
+
+      it 'is one device at a time unless asked otherwise' do
+        expect(option.default_value).to eq(1)
+      end
+
+      it 'has to be positive' do
+        expect { option.verify!(0) }.to raise_error(FastlaneCore::Interface::FastlaneError)
+        expect { option.verify!(2) }.not_to raise_error
+      end
+    end
+
     describe '#run_summary' do
       before(:each) do
         allow(Dir).to receive(:glob)
