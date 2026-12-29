@@ -50,6 +50,9 @@ module TestCenter
           prepare_scan_config
           new_scan_options[:build_for_testing] = false
           new_scan_options.delete(:skip_testing)
+          # :fail_build is about multi_scan as a whole. Here an exception is the only way scan tells
+          # that tests failed, and without it a failed batch would count as passed.
+          new_scan_options[:fail_build] = true
 
           new_scan_options = send_callback_override_scan_options_block(new_scan_options)
 
@@ -193,11 +196,18 @@ module TestCenter
             }
           )
           if @reportnamer.includes_xcresult?
-            retrying_scan_options[:xcargs] += "-resultBundlePath '#{File.join(output_directory, @reportnamer.xcresult_last_bundlename)}' "
+            retrying_scan_options[:xcargs] += "-resultBundlePath '#{result_bundle_path}' "
           end
 
           @options.select { |k,v| valid_scan_keys.include?(k) }
             .merge(retrying_scan_options)
+        end
+
+        # Where xcodebuild writes the results of the current testrun
+        def result_bundle_path
+          return unless @reportnamer.includes_xcresult?
+
+          File.join(output_directory, @reportnamer.xcresult_last_bundlename)
         end
 
         # after_testrun methods
@@ -207,13 +217,13 @@ module TestCenter
 
           @testrun_count = @testrun_count + 1
           FastlaneCore::UI.verbose("Batch ##{@options[:batch]} incrementing retry count to #{@testrun_count}")
-          if exception.kind_of?(FastlaneCore::Interface::FastlaneTestFailure)
+          if exception.kind_of?(FastlaneCore::Interface::FastlaneTestFailure) && !batch_lost_before_any_test?
             after_testrun_message = "Scan found failing tests"
             after_testrun_message << " for batch ##{@options[:batch]}" unless @options[:batch].nil?
             FastlaneCore::UI.verbose(after_testrun_message)
 
             handle_test_failure
-          elsif exception.kind_of?(FastlaneCore::Interface::FastlaneBuildFailure)
+          elsif exception
             after_testrun_message = "Scan unable to test"
             after_testrun_message << " for batch ##{@options[:batch]}" unless @options[:batch].nil?
             FastlaneCore::UI.verbose(after_testrun_message)
@@ -300,7 +310,7 @@ module TestCenter
         end
 
         def failure_details(additional_info)
-          return [{}, nil] if additional_info.key?(:test_operation_failure)
+          return [{}, nil] if additional_info.key?(:test_operation_failure) || !@reportnamer.includes_junit?
 
           report_filepath = File.join(output_directory, @reportnamer.junit_last_reportname)
           config = FastlaneCore::Configuration.create(
@@ -350,6 +360,8 @@ module TestCenter
 
         def update_only_testing
           return if @callback_overrides_only_testing
+          # Only the junit report says which tests passed; without it the whole batch runs again
+          return unless @reportnamer.includes_junit?
 
           report_filepath = File.join(output_directory, @reportnamer.junit_last_reportname)
           config = FastlaneCore::Configuration.create(

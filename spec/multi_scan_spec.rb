@@ -102,6 +102,18 @@ module Fastlane::Actions
       end
     end
 
+    describe 'a run without junit reports' do
+      it 'has a summary, but no counts to give in it' do
+        Dir.mktmpdir do |dir|
+          FileUtils.mkdir_p(File.join(dir, 'report.xcresult'))
+          summary = MultiScanAction.run_summary({ output_types: 'html', result_bundle: true, output_directory: dir }, true)
+          expect(summary[:result]).to be(true)
+          expect(summary[:report_files]).to include(File.join(dir, 'report.xcresult'))
+          expect(summary).not_to include(:total_tests, :failed_testcount)
+        end
+      end
+    end
+
     describe 'a run on several devices' do
       def junit(name, failed)
         body = failed ? '<failure message="wrong colour" type="Failure">Menu.swift:3</failure>' : ''

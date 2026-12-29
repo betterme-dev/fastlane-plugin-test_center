@@ -354,6 +354,23 @@ module TestCenter::Helper::MultiScanManager
       end
     end
 
+    describe 'a run without junit reports' do
+      let(:options) { { output_types: 'html,xcresult', only_testing: ['Tests/Menu/testColour'], destination: "platform=iOS Simulator,id=A00" } }
+
+      it 'runs every test again after a failure, as it cannot tell which ones passed' do
+        helper = RetryingScanHelper.new(options)
+        helper.after_testrun(FastlaneCore::Interface::FastlaneTestFailure.new('Tests have failed'))
+        expect(options[:only_testing]).to eq(['Tests/Menu/testColour'])
+      end
+
+      it 'still calls :testrun_completed_block' do
+        infos = []
+        helper = RetryingScanHelper.new(options.merge(testrun_completed_block: ->(info) { infos << info }))
+        helper.after_testrun
+        expect(infos).to match([hash_including(failed: [], passing: [], report_filepath: nil)])
+      end
+    end
+
     describe 'a batch that died before its first test' do
       around(:each) do |example|
         Dir.mktmpdir do |buildlog_path|
@@ -378,6 +395,20 @@ module TestCenter::Helper::MultiScanManager
 
         expect { helper.handle_build_failure(FastlaneCore::Interface::FastlaneBuildFailure) }.not_to raise_error
         expect(helper.retry_lost_batch?).to be(true)
+      end
+
+      it 'is retried when scan reports it as failed tests' do
+        helper = helper_for("Testing started\n** TEST EXECUTE FAILED **\n")
+
+        helper.after_testrun(FastlaneCore::Interface::FastlaneTestFailure.new('Test execution failed. Exit status: 65'))
+        expect(helper.retry_lost_batch?).to be(true)
+      end
+
+      it 'is not what a run with a failed test is' do
+        helper = helper_for("Test Case '-[AtomicBoyUITests testExample]' started.\n", output_types: 'html')
+
+        helper.after_testrun(FastlaneCore::Interface::FastlaneTestFailure.new('Tests have failed'))
+        expect(helper.retry_lost_batch?).to be(false)
       end
 
       it 'is not retried when the run reported a test, as re-running would duplicate it' do
