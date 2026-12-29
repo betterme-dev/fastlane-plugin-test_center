@@ -67,6 +67,21 @@ module TestCenter::Helper::MultiScanManager
     end
   end
 
+  describe 'TestBatchWorkerPool#clones_state_message' do
+    def message(erased: false, **options)
+      pool = TestBatchWorkerPool.new({ platform: :ios_simulator, parallel_testrun_count: 2 }.merge(options))
+      pool.instance_variable_set(:@simhelper, OpenStruct.new(cloned_from_erased: erased))
+      pool.clones_state_message
+    end
+
+    it 'speaks of erasing only when scan is going to erase' do
+      expect(message(reset_simulator: true)).to match(/erasing them/)
+      expect(message(reset_simulator: true, erased: true)).to match(/keeping them/)
+      expect(message(reset_simulator: false)).to match(/not erased/)
+      expect(message).to match(/not erased/)
+    end
+  end
+
   describe 'TestBatchWorkerPool#pristine_clones?' do
     def pristine?(erased: true, **options)
       pool = TestBatchWorkerPool.new({ platform: :ios_simulator }.merge(options))

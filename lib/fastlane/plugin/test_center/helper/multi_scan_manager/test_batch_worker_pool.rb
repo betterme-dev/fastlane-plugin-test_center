@@ -61,7 +61,7 @@ module TestCenter
           warmup = CloneWarmup.new(@options[:clone_warmup_lock])
           warmup.hold do
             setup_cloned_simulators
-            FastlaneCore::UI.message("Fresh simulators are #{pristine_clones? ? 'clean, keeping them as they are' : 'not known to be clean, erasing them'}") if @options[:platform] == :ios_simulator
+            FastlaneCore::UI.message(clones_state_message) if @options[:platform] == :ios_simulator
             wait_for_all_clones if pristine_clones?
           end
           wait_for_clones_of_other_devices(warmup) if pristine_clones?
@@ -125,6 +125,14 @@ module TestCenter
           return false if @options[:test_without_building]
 
           @simhelper&.cloned_from_erased == true
+        end
+
+        # The clones are erased by scan, and only with :reset_simulator
+        def clones_state_message
+          return 'Fresh simulators are clean, keeping them as they are' if pristine_clones?
+          return 'Fresh simulators are not known to be clean, erasing them' if @options[:reset_simulator]
+
+          'Simulators are not erased (:reset_simulator is off), they keep what the originals had'
         end
 
         def buildlog_path_for_worker(worker_index)
