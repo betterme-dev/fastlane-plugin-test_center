@@ -735,6 +735,68 @@ module TestCenter::Helper::MultiScanManager
         end
       end
 
+      describe 'the language of a test' do
+        let(:worker) { ParallelTestBatchWorker.new(buildlog_path: @directory, batch_index: 0, test_batch_results: []) }
+        let(:offsets) { {} }
+        let(:passed) { "Test Case '-[VisualSnapshotTests.ExampleTests testOne]' passed (0.1 seconds)." }
+        let(:suite_passed) { "Test Suite 'Selected tests' passed at 2026-12-29 08:29:55.132." }
+
+        around do |example|
+          Dir.mktmpdir do |directory|
+            @directory = directory
+            example.run
+          end
+        end
+
+        def logged_by(name, pid)
+          "2026-12-29 08:33:12.053808+0200 #{name}[#{pid}:193662] [RTK] Executable image version: 11.0.0"
+        end
+
+        def labels_after(*lines)
+          File.open(File.join(@directory, 'scan.log'), 'a') { |log| log.puts(lines) }
+          output = StringIO.new
+          original_stdout = $stdout
+          $stdout = output
+          worker.read_test_statuses(offsets)
+          output.string.uncolorize.scan(/\[batch 1\](?: \[([^\]]+)\])? \[ExampleTests\]/).flatten
+        ensure
+          $stdout = original_stdout
+        end
+
+        it 'is the one the process that runs it was started with' do
+          expect(worker).to receive(:language_of_process).with('100').once.and_return('pt-BR')
+          expect(worker).to receive(:language_of_process).with('200').once.and_return('fi')
+
+          expect(labels_after(logged_by('Betterme', 100), passed)).to eq(['pt-BR'])
+          expect(labels_after(logged_by('Betterme', 100), logged_by('xcodebuild', 300), passed)).to eq(['pt-BR'])
+          expect(labels_after(suite_passed, logged_by('Betterme', 100), logged_by('Betterme', 200), passed)).to eq(['fi'])
+        end
+
+        it 'follows a relaunch after a crash, which ends no suite' do
+          allow(worker).to receive(:language_of_process).with('100').and_return('pt-BR')
+          allow(worker).to receive(:language_of_process).with('200').and_return('fi')
+
+          expect(labels_after(logged_by('Betterme', 100), passed, logged_by('Betterme', 200), passed)).to eq(%w[pt-BR fi])
+        end
+
+        it 'is left out rather than taken from the process before' do
+          allow(worker).to receive(:language_of_process).with('100').and_return('pt-BR')
+          allow(worker).to receive(:language_of_process).with('200').and_return(nil)
+
+          expect(labels_after(logged_by('Betterme', 100), passed, suite_passed, passed)).to eq(['pt-BR', nil])
+          expect(labels_after(logged_by('Betterme', 200), passed)).to eq([nil])
+        end
+
+        it 'is read from the arguments of the process' do
+          pid = Process.spawn('/bin/sh', '-c', 'sleep 30; true', 'app', '-AppleLanguages', '(zh-Hant)', '-AppleLocale', 'zh-Hant_US')
+          expect(worker.language_of_process(pid.to_s)).to eq('zh-Hant')
+        ensure
+          Process.kill('KILL', pid)
+          Process.wait(pid)
+          expect(worker.language_of_process(pid.to_s)).to be_nil
+        end
+      end
+
       it 'does not show an attempt for a skipped test' do
         worker = ParallelTestBatchWorker.new(buildlog_path: '', batch_index: 0, test_batch_results: [])
         line = "Test Case '-[BettermeUITests.ExampleUITests testSkipped]' skipped (0.1 seconds)."

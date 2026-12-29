@@ -432,6 +432,8 @@ module TestCenter
                  log.read(previous[:prefix].bytesize) == previous[:prefix]
                 log.seek(previous[:offset], IO::SEEK_SET)
                 current[:attempts] = previous[:attempts] || {}
+                current[:process] = previous[:process]
+                current[:language] = previous[:language]
               else
                 log.rewind
                 current[:attempts] = {}
@@ -445,7 +447,8 @@ module TestCenter
                 if (attempt = line.match(/Test Case '-\[([^\]]+)\]' started \(Iteration (\d+) of (\d+)\)\./))
                   current[:attempts][attempt[1]] = [attempt[2].to_i, attempt[3].to_i]
                 end
-                status = test_status_from_xcodebuild(line, current[:attempts])
+                note_test_language(line, current)
+                status = test_status_from_xcodebuild(line, current[:attempts], current[:language])
                 if status
                   note_batch_progress
                   $stdout.puts(status)
@@ -471,7 +474,26 @@ module TestCenter
           { inode: log.stat.ino, prefix: prefix, offset: log.size }
         end
 
-        def test_status_from_xcodebuild(line, attempts = {})
+        # A plan with several configurations runs every test once per language, and xcodebuild does
+        # not say which one it is on. It does start a new process for each and hands it the language
+        # as an argument, and whatever that process logs carries its pid.
+        def note_test_language(line, current)
+          if line.match?(/Test Suite '(?:Selected|All) tests' (?:passed|failed)/)
+            current[:language] = nil
+          elsif (process = line.match(/^\d{4}-\d\d-\d\d \S+ (.+?)\[(\d+):\h+\] /))
+            return if process[1] == 'xcodebuild' || process[2] == current[:process]
+
+            current[:process] = process[2]
+            current[:language] = language_of_process(process[2])
+          end
+        end
+
+        # nil for a process that got no language, and for one that has ended already.
+        def language_of_process(pid)
+          `ps -ww -o command= -p #{pid.to_i}`[/ -AppleLanguages \(?"?([\w-]+)/, 1]
+        end
+
+        def test_status_from_xcodebuild(line, attempts = {}, language = nil)
           match = line.match(/Test Case '-\[([^\]]+)\]' (passed|failed|skipped)(?: \(([^)]*)\))?\./)
           if match
             suite, test = match[1].split(' ', 2)
@@ -497,7 +519,9 @@ module TestCenter
           symbol = { 'passed' => '✓', 'failed' => '✗', 'skipped' => 'ø' }.fetch(status)
           # Name the batch: the console is the only place these lines are kept, and without it
           # there is no way to tell which batch was doing what when one of them stalls.
-          result = "▸ #{symbol} [batch #{@options[:batch_index] + 1}] #{description}"
+          labels = "[batch #{@options[:batch_index] + 1}]"
+          labels += " [#{language}]" if language
+          result = "▸ #{symbol} #{labels} #{description}"
           status == 'failed' ? result.red : result.magenta
         end
       end
