@@ -5,6 +5,7 @@ module TestCenter
       require 'plist'
       require 'json'
       require 'shellwords'
+      require 'tmpdir'
       require 'snapshot/reset_simulators'
       require_relative '../fastlane_core/device_manager/simulator_extensions'
 
@@ -93,6 +94,10 @@ module TestCenter
           remove_preexisting_test_result_bundles
           remote_preexisting_xcresult_bundles
 
+          test_several_devices_at_once? ? run_tests_on_devices_in_parallel : run_tests
+        end
+
+        def run_tests
           test_results = [false]
           if should_run_tests_through_single_try?
             test_results.clear
@@ -111,6 +116,82 @@ module TestCenter
             end
           end
           test_results.all?
+        end
+
+        def test_several_devices_at_once?
+          @options[:platform] == :ios_simulator &&
+            @options[:parallel_device_count].to_i > 1 &&
+            Scan.config[:destination].uniq.size > 1
+        end
+
+        def run_tests_on_devices_in_parallel
+          devices = devices_to_test
+          process_count = [@options[:parallel_device_count], devices.size].min
+          warn_of_too_many_simulators(process_count)
+          delete_left_over_clones
+          FastlaneCore::UI.message("Testing #{process_count} of #{devices.size} devices at the same time: #{devices.map(&:name).join(', ')}")
+
+          Dir.mktmpdir('multi_scan-devices') do |directory|
+            @options[:clone_warmup_lock] = File.join(directory, 'clone-warmup.lock')
+            DeviceProcessPool.new(devices, process_count, cleanup: method(:delete_clones_of_process)).run do |device|
+              keep_to_one_device(device)
+              run_tests
+            end
+          end
+        end
+
+        def devices_to_test
+          simulators = FastlaneCore::DeviceManager.simulators('iOS').to_h { |simulator| [simulator.udid, simulator] }
+          devices = Scan.config[:destination].uniq.map do |destination|
+            udid = destination[/id=([^,]+)/, 1]
+            FastlaneCore::UI.user_error!(":parallel_device_count needs the id of each simulator, and '#{destination}' has none") if udid.nil?
+            DeviceProcessPool::TestDevice.new(simulators[udid]&.name || udid, udid)
+          end
+          # The name is all that tells the devices apart in the log.
+          devices.group_by(&:name).each_value do |namesakes|
+            next if namesakes.one?
+
+            namesakes.each { |device| device.name = "#{device.name} (#{simulators[device.udid].os_version}, #{device.udid[0, 8]})" }
+          end
+          devices
+        end
+
+        def warn_of_too_many_simulators(process_count)
+          simulator_count = process_count * @options[:parallel_testrun_count]
+          return unless simulator_count > 6
+
+          FastlaneCore::UI.important("Warning: this runs #{simulator_count} simulators at the same time (:parallel_device_count * :parallel_testrun_count), and the CoreSimulatorService may fail to connect to more than 6")
+        end
+
+        # Once, while there is nobody whose clones could be taken for left over ones.
+        def delete_left_over_clones
+          SimulatorHelper.new(
+            parallel_testrun_count: @options[:parallel_testrun_count],
+            pre_delete_cloned_simulators: @options.fetch(:pre_delete_cloned_simulators, true)
+          ).setup
+          @options[:pre_delete_cloned_simulators] = false
+        end
+
+        def delete_clones_of_process(pid)
+          return if @options[:reuse_simulators_for_parallel_testruns]
+
+          SimulatorHelper.delete_clones_of(pid)
+        end
+
+        # Called in the process of the device, so the other devices do not see any of this.
+        def keep_to_one_device(device)
+          destination = Scan.config[:destination].find { |candidate| candidate.include?("id=#{device.udid}") }
+          Scan.config[:destination].replace([destination])
+          @options[:destination] = [destination] if @options[:destination]
+          # Scan erases and boots every one of these, whatever its destination is.
+          Scan.devices = FastlaneCore::DeviceManager.simulators('iOS').select { |simulator| simulator.udid == device.udid }
+
+          @options[:output_directory] = File.join(@options.fetch(:output_directory, 'test_results'), device.udid)
+          @options[:buildlog_path] = File.join(@options[:buildlog_path], device.udid) if @options[:buildlog_path]
+          # Each attempt deletes the results it finds in the derived data, whoever has made them. The
+          # products stay where they were built and are found through the xctestrun file.
+          @options[:xctestrun] = TestCollector.xctestrun_filepath(@options)
+          @options[:derived_data_path] = File.join(@options[:derived_data_path] || Scan.config[:derived_data_path], device.udid)
         end
 
         def setup_run_tests_for_each_device

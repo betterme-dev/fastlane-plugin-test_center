@@ -58,9 +58,13 @@ module TestCenter
         end
 
         def setup_parallel_workers
-          setup_cloned_simulators
-          FastlaneCore::UI.message("Fresh simulators are #{pristine_clones? ? 'clean, keeping them as they are' : 'not known to be clean, erasing them'}") if @options[:platform] == :ios_simulator
-          wait_for_all_clones if pristine_clones?
+          warmup = CloneWarmup.new(@options[:clone_warmup_lock])
+          warmup.hold do
+            setup_cloned_simulators
+            FastlaneCore::UI.message("Fresh simulators are #{pristine_clones? ? 'clean, keeping them as they are' : 'not known to be clean, erasing them'}") if @options[:platform] == :ios_simulator
+            wait_for_all_clones if pristine_clones?
+          end
+          wait_for_clones_of_other_devices(warmup) if pristine_clones?
           desired_worker_count = @options[:parallel_testrun_count]
           @workers = []
           (0...desired_worker_count).each do |worker_index|
@@ -98,6 +102,15 @@ module TestCenter
             left = (deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)).ceil
             SimulatorHelper.wait_until_ready(simulator.udid, [left, 1].max)
           end
+        end
+
+        # The clones of a device that is tested at the same time keep the machine just as busy.
+        def wait_for_clones_of_other_devices(warmup)
+          timeout = @options[:simulator_ready_timeout].to_i
+          return unless timeout.positive?
+          return if warmup.wait_for_others(timeout)
+
+          FastlaneCore::UI.important("The simulators of another device were not ready within #{timeout} seconds; starting the tests anyway")
         end
 
         # :reset_simulator already erased the original before the build, and it then had the whole

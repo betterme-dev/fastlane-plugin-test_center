@@ -1,5 +1,8 @@
 require_relative 'reportname_helper'
 require_relative 'test_collector'
+require_relative 'multi_scan_manager/process_tree'
+require_relative 'multi_scan_manager/clone_warmup'
+require_relative 'multi_scan_manager/device_process_pool'
 require_relative 'multi_scan_manager/device_manager'
 require_relative 'multi_scan_manager/report_collator'
 require_relative 'multi_scan_manager/ready_simulators'

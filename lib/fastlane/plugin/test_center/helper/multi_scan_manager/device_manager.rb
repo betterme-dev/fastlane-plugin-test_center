@@ -1,3 +1,5 @@
+require 'tmpdir'
+
 module FastlaneCore
   class DeviceManager
     class Device
@@ -33,6 +35,19 @@ module FastlaneCore
       end
 
       def disable_hardware_keyboard
+        # Every process that prepares simulators rewrites this one file as a whole, so two at once
+        # would lose each other's change.
+        File.open(Device.keyboard_preferences_lock, File::RDWR | File::CREAT) do |lock|
+          lock.flock(File::LOCK_EX)
+          write_hardware_keyboard_preference
+        end
+      end
+
+      def self.keyboard_preferences_lock
+        File.join(Dir.tmpdir, 'multi_scan-keyboard-preferences.lock')
+      end
+
+      def write_hardware_keyboard_preference
         UI.verbose("Disabling hardware keyboard for #{self.udid}")
         plist_filepath = File.expand_path("~/Library/Preferences/com.apple.iphonesimulator.plist")
         keyboard_pref_key = ":DevicePreferences:#{self.udid}:ConnectHardwareKeyboard"

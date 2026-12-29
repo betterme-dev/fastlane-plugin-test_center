@@ -4,6 +4,8 @@ module TestCenter
       class ParallelTestBatchWorker < TestBatchWorker
         require 'securerandom'
         require 'colorize'
+
+        include ProcessTree
         
         attr_reader :pid
         
@@ -263,22 +265,6 @@ module TestCenter
             "Batch ##{@options[:batch_index] + 1} is still #{stall_phrase} #{batch_stall_kill_grace} seconds after its simulator was shut down; stopping its xcodebuild"
           )
           kill_descendants(@pid)
-        end
-
-        # Deepest first, so a parent cannot spawn a replacement for a child that was already killed.
-        def kill_descendants(pid)
-          descendant_pids(pid).reverse_each do |descendant|
-            Process.kill('KILL', descendant)
-          rescue Errno::ESRCH, Errno::EPERM
-            # It exited between the listing and the signal, or it is not ours to end.
-          end
-        end
-
-        def descendant_pids(pid)
-          children = `pgrep -P #{pid} 2>/dev/null`.split.map(&:to_i)
-          children + children.flat_map { |child| descendant_pids(child) }
-        rescue StandardError
-          []
         end
 
         # Last resort: xcodebuild is gone and the worker still writes nothing, so nothing short of

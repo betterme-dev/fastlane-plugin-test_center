@@ -501,6 +501,18 @@ module Fastlane
             end
           ),
           FastlaneCore::ConfigItem.new(
+            key: :parallel_device_count,
+            env_name: "FL_MULTI_SCAN_PARALLEL_DEVICE_COUNT",
+            description: "The number of devices to test at the same time, each running all of the tests in a process of its own. :parallel_testrun_count is the number of simulators per device, so the two multiplied is how many run at once",
+            type: Integer,
+            is_string: false,
+            optional: true,
+            default_value: 1,
+            verify_block: proc do |count|
+              UI.user_error!("Error: :parallel_device_count must be greater than zero") unless count > 0
+            end
+          ),
+          FastlaneCore::ConfigItem.new(
             key: :pre_delete_cloned_simulators,
             description: 'Delete left over cloned simulators before running a parallel testrun',
             optional: true,
@@ -525,7 +537,7 @@ module Fastlane
           ),
           FastlaneCore::ConfigItem.new(
             key: :testrun_completed_block,
-            description: 'A block invoked each time a test run completes. When combined with :parallel_testrun_count, will be called separately in each child process. Return a Hash with :continue set to false to stop retrying tests, or :only_testing to change which tests will be run in the next try',
+            description: 'A block invoked each time a test run completes. When combined with :parallel_testrun_count or :parallel_device_count, will be called separately in each child process. Return a Hash with :continue set to false to stop retrying tests, or :only_testing to change which tests will be run in the next try',
             optional: true,
             is_string: false,
             default_value: nil,
@@ -533,7 +545,7 @@ module Fastlane
           ),
           FastlaneCore::ConfigItem.new(
             key: :simulator_started_callback,
-            description: 'A block invoked after the iOS simulators have started',
+            description: 'A block invoked after the iOS simulators have started. When combined with :parallel_device_count, will be called in the child process of the device',
             optional: true,
             is_string: false,
             default_value: nil,
