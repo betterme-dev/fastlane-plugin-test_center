@@ -87,21 +87,21 @@ module TestCenter::Helper::MultiScanManager
       end
     end
 
-    it 'lets the other device finish when one raises, and fails' do
+    it 'lets the other device finish when one raises, and names the one that did' do
       # fastlane prints nothing in its test mode. The stub comes along into the forked process.
       allow(FastlaneCore::UI).to receive(:error) { |message| puts message }
-      passed = nil
       output = capture_stdout do
-        passed = DeviceProcessPool.new([iphone, ipad], 2).run do |device|
-          raise 'no such simulator' if device == iphone
+        expect do
+          DeviceProcessPool.new([iphone, ipad], 2).run do |device|
+            raise 'no such simulator' if device == iphone
 
-          sleep 0.5
-          File.write(path('PAD'), 'finished')
-          true
-        end
+            sleep 0.5
+            File.write(path('PAD'), 'finished')
+            true
+          end
+        end.to raise_error(FastlaneCore::Interface::FastlaneError, /before it was done on 'iPhone 17',/)
       end
 
-      expect(passed).to be false
       expect(File.read(path('PAD'))).to eq('finished')
       expect(output).to match(/\[iPhone 17\].*no such simulator/)
     end
@@ -109,16 +109,16 @@ module TestCenter::Helper::MultiScanManager
     it 'fails a device whose process was killed and cleans up after it' do
       cleaned = path('cleaned')
       pool = DeviceProcessPool.new([iphone], 2, cleanup: ->(pid) { File.write(cleaned, "#{pid} by #{Process.pid}") })
-      passed = nil
       capture_stdout do
-        passed = pool.run do
-          File.write(path('pid'), Process.pid.to_s)
-          Process.kill('KILL', Process.pid)
-          sleep
-        end
+        expect do
+          pool.run do
+            File.write(path('pid'), Process.pid.to_s)
+            Process.kill('KILL', Process.pid)
+            sleep
+          end
+        end.to raise_error(FastlaneCore::Interface::FastlaneError, /'iPhone 17'/)
       end
 
-      expect(passed).to be false
       expect(File.read(cleaned)).to eq("#{File.read(path('pid'))} by #{Process.pid}")
     end
 
@@ -147,6 +147,19 @@ module TestCenter::Helper::MultiScanManager
 
       expect(output).to include("[iPhone 17] ▸ ✓ from PHONE\n", "[iPad mini (A17 Pro)] ▸ ✓ from PAD\n")
       expect(output).to include("[iPhone 17] from a command\n")
+    end
+
+    it 'leaves no process holding the output of a device started before it' do
+      pool = DeviceProcessPool.new([iphone, ipad], 2)
+      capture_stdout do
+        pool.run do |device|
+          readers = pool.instance_variable_get(:@running).values.map { |process| process[:output][:reader].closed? }
+          File.write(path(device.udid), readers.inspect)
+          wait_for { File.exist?(path('PAD')) }
+          true
+        end
+      end
+      expect(File.read(path('PAD'))).to eq('[true]')
     end
 
     it 'keeps globals changed for one device away from the others' do

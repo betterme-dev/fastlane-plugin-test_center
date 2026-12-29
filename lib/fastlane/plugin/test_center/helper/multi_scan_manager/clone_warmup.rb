@@ -8,6 +8,11 @@ module TestCenter
       # Every process holds a shared lock on one file while its clones warm up, so the file can be
       # locked exclusively only when nobody is warming up any more. The system drops the lock of a
       # process that dies, so nobody waits for it.
+      #
+      # Only those that already warm up are waited for. The processes start within moments of each
+      # other and the clones take minutes, so that is all of them. With more devices than
+      # :parallel_device_count, though, a later device warms up while the others are testing: making
+      # them wait would leave the machine idle for most of the run.
       class CloneWarmup
         POLL_INTERVAL = 0.2
 

@@ -141,12 +141,19 @@ module TestCenter
         end
 
         def devices_to_test
-          names = FastlaneCore::DeviceManager.simulators('iOS').to_h { |simulator| [simulator.udid, simulator.name] }
-          Scan.config[:destination].uniq.map do |destination|
+          simulators = FastlaneCore::DeviceManager.simulators('iOS').to_h { |simulator| [simulator.udid, simulator] }
+          devices = Scan.config[:destination].uniq.map do |destination|
             udid = destination[/id=([^,]+)/, 1]
             FastlaneCore::UI.user_error!(":parallel_device_count needs the id of each simulator, and '#{destination}' has none") if udid.nil?
-            DeviceProcessPool::TestDevice.new(names.fetch(udid, udid), udid)
+            DeviceProcessPool::TestDevice.new(simulators[udid]&.name || udid, udid)
           end
+          # The name is all that tells the devices apart in the log.
+          devices.group_by(&:name).each_value do |namesakes|
+            next if namesakes.one?
+
+            namesakes.each { |device| device.name = "#{device.name} (#{simulators[device.udid].os_version}, #{device.udid[0, 8]})" }
+          end
+          devices
         end
 
         def warn_of_too_many_simulators(process_count)
@@ -184,7 +191,7 @@ module TestCenter
           # Each attempt deletes the results it finds in the derived data, whoever has made them. The
           # products stay where they were built and are found through the xctestrun file.
           @options[:xctestrun] = TestCollector.xctestrun_filepath(@options)
-          @options[:derived_data_path] = Dir.mktmpdir("derived_data_path-#{device.udid}")
+          @options[:derived_data_path] = File.join(@options[:derived_data_path] || Scan.config[:derived_data_path], device.udid)
         end
 
         def setup_run_tests_for_each_device

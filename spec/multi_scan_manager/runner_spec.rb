@@ -460,6 +460,17 @@ module TestCenter::Helper::MultiScanManager
         expect(@process_count).to eq(2)
       end
 
+      it 'tells simulators with the same name apart' do
+        iphone.os_version = '27.2'
+        ipad.name = 'iPhone 17'
+        ipad.os_version = '26.4'
+        run_in_this_process
+        parallel = runner
+        allow(parallel).to receive(:run_test_batches).and_return(true)
+        parallel.run
+        expect(@devices.map(&:name)).to eq(['iPhone 17 (27.2, 194E8418)', 'iPhone 17 (26.4, C3C9E104)'])
+      end
+
       it 'fails when a device failed' do
         run_in_this_process([true, false])
         parallel = runner
@@ -483,7 +494,7 @@ module TestCenter::Helper::MultiScanManager
         expect(Scan.devices).to eq([ipad])
         expect(seen[:output_directory]).to eq("./output/#{ipad_udid}")
         expect(seen[:buildlog_path]).to eq("./logs/#{ipad_udid}")
-        expect(seen[:derived_data_path]).not_to eq('/build')
+        expect(seen[:derived_data_path]).to eq("/build/#{ipad_udid}")
         expect(seen[:xctestrun]).to eq('/build/tests.xctestrun')
         expect(seen[:try_count]).to eq(2)
         expect(seen[:parallel_testrun_count]).to eq(3)

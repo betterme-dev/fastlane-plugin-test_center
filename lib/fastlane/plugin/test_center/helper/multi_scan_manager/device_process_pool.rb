@@ -27,15 +27,21 @@ module TestCenter
           @cleanup = cleanup
           @running = {}
           @results = []
+          @unfinished = []
         end
 
         # Calls the block for each device in a process of its own, where the block returns whether
-        # the tests passed. True when they passed on every device.
+        # the tests passed. True when they passed on every device. A device that ended before it had
+        # tested everything raises, once the others are done: its reports are missing or incomplete,
+        # and nothing in them would tell.
         def run(&block)
           waiting = @devices.dup
           until waiting.empty? && @running.empty?
             start(waiting.shift, &block) while waiting.any? && @running.size < @process_count
             sleep POLL_INTERVAL unless finish_ended_processes
+          end
+          unless @unfinished.empty?
+            FastlaneCore::UI.user_error!("Testing ended before it was done on #{@unfinished.map { |device| "'#{device.name}'" }.join(', ')}, see the log of the device")
           end
           @results.all?
         ensure
@@ -51,6 +57,9 @@ module TestCenter
           $stdout.flush
           pid = Process.fork do
             reader.close
+            # Inherited from the devices started before. Left open, they would keep such a device
+            # waiting for somebody to read its output after the main process is gone.
+            @running.each_value { |process| process[:output][:reader].close }
             run_in_device_process(device, parent_pid, writer, &block)
           end
           writer.close
@@ -82,6 +91,7 @@ module TestCenter
           process = @running.delete(pid)
           close_output(process[:output])
           @results << (status.exitstatus == TESTS_PASSED)
+          @unfinished << process[:device] unless [TESTS_PASSED, TESTS_FAILED].include?(status.exitstatus)
           @cleanup&.call(pid) if status.signaled?
           report(process[:device], status)
         end

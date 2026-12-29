@@ -40,7 +40,8 @@ multi_scan(
 ```
 
 - The project is built once. After that, each device gets a process of its own, with its own simulators, batches and retries.
-- Reports go to `<output_directory>/<simulator udid>`, as they do for several devices one after another. Build logs go to `<buildlog_path>/<simulator udid>`.
+- Reports go to `<output_directory>/<simulator udid>`, as they do for several devices one after another. Build logs go to `<buildlog_path>/<simulator udid>`, and the logs and coverage in the derived data to `<derived_data_path>/<simulator udid>`.
+- If a device ends before it has tested everything, because it crashed or was killed, the others finish and `multi_scan` then raises an error that names it, even with `fail_build: false`.
 - Every line in the console starts with the name of the device it is about.
 - The result is `true` only when the tests passed on every device. When the process of one device ends with an error, the other devices still finish, and the result is `false`.
 - `:testrun_completed_block`, `:simulator_started_callback` and `:override_scan_options_block` are called in the process of the device, so variables they change stay unchanged in your lane.
