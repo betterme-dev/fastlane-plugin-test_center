@@ -23,6 +23,8 @@ module TestCenter
           rescue FastlaneCore::Interface::FastlaneTestFailure => e
             @retrying_scan_helper.after_testrun(e)
             retry if @retrying_scan_helper.testrun_count < try_count
+            # See below: scan reports a batch that ran nothing as failed tests, too
+            retry if @retrying_scan_helper.retry_lost_batch?
             false
           rescue FastlaneCore::Interface::FastlaneBuildFailure => e
             @retrying_scan_helper.after_testrun(e)
@@ -34,13 +36,16 @@ module TestCenter
           end
         end
 
-        # Only the parallel workers: they are the ones whose simulators all start at the same time.
         def scan_runner
           # Only the first attempt: a retry runs on a simulator the attempt before it has used, and
           # #before_testrun has put :reset_simulator back by then.
           Scan.config.set(:reset_simulator, false) if @options.delete(:pristine_simulators)
 
           runner = Scan::Runner.new
+          runner.extend(ResultBundleReader)
+          runner.result_bundle_path = @retrying_scan_helper.result_bundle_path
+
+          # Only the parallel workers: they are the ones whose simulators all start at the same time.
           return runner unless @options[:batch_index] && @options[:platform] == :ios_simulator
 
           runner.extend(ReadySimulators)

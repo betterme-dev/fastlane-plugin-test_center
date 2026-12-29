@@ -140,8 +140,11 @@ module Fastlane
         passing_testcount = 0
         failed_tests = []
         failure_details = {}
-        report_files = Dir.glob("#{scan_options[:output_directory]}/**/#{reportnamer.junit_fileglob}").map do |relative_filepath|
-          File.absolute_path(relative_filepath)
+        report_files = []
+        if reportnamer.includes_junit?
+          report_files += Dir.glob("#{scan_options[:output_directory]}/**/#{reportnamer.junit_fileglob}").map do |relative_filepath|
+            File.absolute_path(relative_filepath)
+          end
         end
         retry_total_count = 0
         report_files.each do |report_file|
@@ -174,16 +177,18 @@ module Fastlane
             File.absolute_path(relative_bundlepath)
           end
         end
-        {
-          result: tests_passed,
+        summary = { result: tests_passed, report_files: report_files }
+        # The tests are counted from the junit reports: without them the counts are unknown, not zero
+        return summary unless reportnamer.includes_junit?
+
+        summary.merge(
           total_tests: passing_testcount + failed_tests.size,
           passing_testcount: passing_testcount,
           failed_testcount: failed_tests.size,
           failed_tests: failed_tests,
           failure_details: failure_details,
-          total_retry_count: retry_total_count,
-          report_files: report_files
-        }
+          total_retry_count: retry_total_count
+        )
       end
 
       def self.prepare_for_testing(scan_options)
